@@ -1,0 +1,1168 @@
+/* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
+(function () {
+  'use strict';
+  const APP_VERSION = '1.0.0';
+  const P = window.PreviumImport;
+  const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  const TIPOS_MANT = ['ITV', 'Revisión', 'Ruedas', 'Aceite y filtros', 'Frenos', 'Batería', 'Reparación', 'Otro'];
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // ---------- Formatos ----------
+  function euros(n, signo) {
+    n = Number(n) || 0;
+    const a = Math.abs(n).toFixed(2).split('.');
+    const ent = a[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const s = signo ? (n < -0.004 ? '−' : n > 0.004 ? '+' : '') : (n < -0.004 ? '−' : '');
+    return s + ent + ',' + a[1] + ' €';
+  }
+  function eurosCorto(n) { const v = Math.round(Math.abs(n)); return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; }
+  const pad = n => String(n).padStart(2, '0');
+  function iso(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function hoy() { return iso(new Date()); }
+  function fechaD(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
+  function sumaDias(s, n) { const d = fechaD(s); d.setDate(d.getDate() + n); return iso(d); }
+  function difDias(a, b) { return Math.round((fechaD(b) - fechaD(a)) / 86400000); }
+  function ultimoDia(y, m) { return new Date(y, m, 0).getDate(); }
+  function ymDe(s) { return s.slice(0, 7); }
+  function ymSuma(ym, n) { let [y, m] = ym.split('-').map(Number); m += n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return y + '-' + pad(m); }
+  function nombreMes(ym, corto) { const m = parseInt(ym.slice(5, 7)) - 1; return corto ? MES3[m] : MESES[m]; }
+  function fechaLarga(s) { const d = fechaD(s); return d.getDate() + ' de ' + MESES[d.getMonth()] + ' de ' + d.getFullYear(); }
+  function fechaCorta(s) { const d = fechaD(s); return d.getDate() + ' ' + MES3[d.getMonth()]; }
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const num = v => { const n = parseFloat(String(v).replace(',', '.')); return isNaN(n) ? 0 : n; };
+  const json = (v, def) => { if (v == null || v === '') return def; if (typeof v === 'object') return v; try { return JSON.parse(v); } catch (e) { return def; } };
+  const iniciales = s => (String(s).trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('') || '·').toUpperCase();
+
+  // ---------- Almacén local (IndexedDB) ----------
+  const BD = (() => {
+    let p;
+    const abre = () => p || (p = new Promise((ok, mal) => {
+      const r = indexedDB.open('previum', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => ok(r.result); r.onerror = () => mal(r.error);
+    }));
+    const tx = (modo, fn) => abre().then(db => new Promise((ok, mal) => {
+      const t = db.transaction('kv', modo); const s = t.objectStore('kv'); const r = fn(s);
+      t.oncomplete = () => ok(r && r.result); t.onerror = () => mal(t.error);
+    }));
+    return { get: k => tx('readonly', s => s.get(k)), set: (k, v) => tx('readwrite', s => s.put(v, k)), del: k => tx('readwrite', s => s.delete(k)) };
+  })();
+  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+
+  // ---------- Seguridad: PIN, huella y clave cifrada ----------
+  const enc = new TextEncoder();
+  const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  const deb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  async function hashPin(pin, salt) {
+    const k = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 210000, hash: 'SHA-256' }, k, 256);
+    return b64(bits);
+  }
+  async function llaveDispositivo() {
+    let k = await BD.get('llave');
+    if (!k) { k = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']); await BD.set('llave', k); }
+    return k;
+  }
+  async function cifra(texto) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await llaveDispositivo(), enc.encode(texto));
+    return { iv: b64(iv), ct: b64(ct) };
+  }
+  async function descifra(o) {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: deb64(o.iv) }, await llaveDispositivo(), deb64(o.ct));
+    return new TextDecoder().decode(pt);
+  }
+  const huellaDisponible = async () => !!(window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+  async function registraHuella() {
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Prévium' },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'previum', displayName: 'Prévium' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, timeout: 60000 } });
+    return b64(cred.rawId);
+  }
+  async function compruebaHuella(id) {
+    await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials: [{ type: 'public-key', id: deb64(id), transports: ['internal'] }], userVerification: 'required', timeout: 60000 } });
+    return true;
+  }
+
+  // ---------- Estado ----------
+  const S = { vista: 'inicio', cfg: null, clave: null, bloqueado: true, coche: null, mesEst: null, rango: 30, busca: { q: '', tipo: '', cat: '', periodo: 'todo' }, pin: '', intentos: 0 };
+  let D = { movs: [], recs: [], mant: [], reglas: [], cuentas: [], config: {} };
+  let cola = [];
+
+  // ---------- Servidor ----------
+  async function llamar(accion, datos) {
+    if (!S.cfg || !S.cfg.url || !S.clave) throw new Error('Falta configurar la conexión');
+    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 60000);
+    try {
+      const r = await fetch(S.cfg.url, { method: 'POST', body: JSON.stringify({ clave: S.clave, accion, datos }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctrl.signal, redirect: 'follow' });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || 'Error del servidor');
+      return j;
+    } finally { clearTimeout(t); }
+  }
+
+  // Datos de la hoja (todo texto) a objetos de la app.
+  function desdeHoja(t) {
+    const cfg = {};
+    (t.Config || []).forEach(f => { cfg[f.clave] = json(f.valor, f.valor); });
+    return {
+      movs: (t.Movimientos || []).map(m => Object.assign({}, m, { importe: num(m.importe) })),
+      recs: (t.Recurrentes || []).map(r => Object.assign({}, r, { meses: json(r.meses, []), dia: parseInt(r.dia) || 1, importe: num(r.importe), importesMes: json(r.importesMes, {}),
+        estimado: r.estimado === 'true', avisoDias: parseInt(r.avisoDias) || 0, activo: r.activo !== 'false', ajustes: json(r.ajustes, {}) })),
+      mant: (t.Mantenimiento || []).map(m => Object.assign({}, m, { km: m.km ? parseInt(m.km) : '', importe: m.importe === '' ? '' : num(m.importe) })),
+      reglas: t.Reglas || [],
+      cuentas: (t.Cuentas || []).map(c => Object.assign({}, c, { saldoBase: c.saldoBase === '' ? null : num(c.saldoBase), orden: parseInt(c.orden) || 0 })),
+      config: cfg
+    };
+  }
+  const HOJA_DE = { movs: 'Movimientos', recs: 'Recurrentes', mant: 'Mantenimiento', reglas: 'Reglas', cuentas: 'Cuentas' };
+  function encola(hoja, filas) { if (filas.length) cola.push({ accion: 'guardar', hoja, filas }); }
+  function encolaBorrar(hoja, ids) { if (ids.length) cola.push({ accion: 'borrar', hoja, ids }); }
+  function guardaConfig(clave, valor) { D.config[clave] = valor; encola('Config', [{ clave, valor: JSON.stringify(valor) }]); }
+  async function persiste() { await BD.set('datos', D); await BD.set('cola', cola); }
+
+  const CLAVE_HOJA = { Movimientos: 'id', Recurrentes: 'id', Mantenimiento: 'id', Reglas: 'patron', Cuentas: 'id', Config: 'clave' };
+  // Junta los cambios de una misma hoja para enviarlos en una sola llamada (sin alterar el orden respecto a los borrados).
+  function compacta() {
+    const res = [];
+    cola.forEach(op => {
+      if (op.accion === 'guardar') {
+        let j = res.length - 1;
+        while (j >= 0 && !(res[j].hoja === op.hoja)) j--;
+        if (j >= 0 && res[j].accion === 'guardar') {
+          const k = CLAVE_HOJA[op.hoja], mapa = new Map(res[j].filas.map(f => [String(f[k]), f]));
+          op.filas.forEach(f => mapa.set(String(f[k]), f));
+          res[j] = { accion: 'guardar', hoja: op.hoja, filas: [...mapa.values()] };
+          return;
+        }
+      }
+      res.push(op);
+    });
+    cola = res;
+  }
+  let vaciando = null;
+  async function vaciaCola() {
+    if (vaciando) return vaciando;
+    vaciando = (async () => {
+      compacta();
+      await persiste();
+      while (cola.length) {
+        const op = cola[0];
+        if (op.accion === 'guardar') {
+          for (let i = 0; i < op.filas.length; i += 400) await llamar('guardar', { hoja: op.hoja, filas: op.filas.slice(i, i + 400) });
+        } else await llamar('borrar', { hoja: op.hoja, ids: op.ids });
+        cola.shift(); await BD.set('cola', cola);
+      }
+    })();
+    try { await vaciando; S.sinConexion = false; } catch (e) { S.sinConexion = true; throw e; } finally { vaciando = null; pinta(); }
+  }
+  async function guarda() { try { await vaciaCola(); } catch (e) { console.warn('Prévium: envío pendiente', e); aviso('Sin conexión: los cambios se enviarán más tarde'); } programaCalendario(); }
+  async function descarga() {
+    try {
+      if (cola.length) await vaciaCola();
+      const r = await llamar('todo');
+      D = desdeHoja(r.datos); await persiste(); S.sinConexion = false;
+    } catch (e) { S.sinConexion = true; }
+    pinta();
+  }
+
+  // ---------- Modelo ----------
+  const cuenta = id => D.cuentas.find(c => c.id === id);
+  const corrientes = () => D.cuentas.filter(c => c.clase !== 'ahorro');
+  function saldoCuenta(c) {
+    if (c.saldoBase == null) return null;
+    return D.movs.reduce((s, m) => (m.cuenta === c.id && (m.estado === 'provisional' || m.fecha > c.fechaBase)) ? s + m.importe : s, c.saldoBase);
+  }
+  function saldoHoy() {
+    let total = 0, falta = [];
+    corrientes().forEach(c => { const s = saldoCuenta(c); if (s == null) falta.push(c); else total += s; });
+    return { total, falta };
+  }
+  const ultimaImportada = () => D.movs.reduce((u, m) => m.estado !== 'provisional' && m.fecha > u ? m.fecha : u, '');
+
+  function ocurrencias(desde, hasta) {
+    const res = [];
+    const pagos = {};
+    D.movs.forEach(m => { if (m.recurrente) (pagos[m.recurrente] = pagos[m.recurrente] || []).push(m); });
+    D.recs.filter(r => r.activo).forEach(r => {
+      for (let ym = ymDe(desde); ym <= ymDe(hasta); ym = ymSuma(ym, 1)) {
+        const y = +ym.slice(0, 4), m = +ym.slice(5, 7);
+        if (r.frecuencia !== 'mensual' && !(r.meses || []).includes(m)) continue;
+        const fecha = ym + '-' + pad(Math.min(r.dia || 1, ultimoDia(y, m)));
+        if (fecha > hasta) continue;
+        const confirmado = r.ajustes && r.ajustes[ym] != null;
+        const importe = confirmado ? num(r.ajustes[ym]) : (r.importesMes && r.importesMes[m] != null ? num(r.importesMes[m]) : r.importe);
+        const pago = (pagos[r.id] || []).find(x => ymDe(x.fecha) === ym || Math.abs(difDias(x.fecha, fecha)) <= 7);
+        const estado = pago ? 'pagado' : (fecha < hoy() ? 'retrasado' : 'pendiente');
+        res.push({ r, fecha, ym, importe, estimado: r.estimado && !confirmado && !pago, pago, estado, clave: r.id + '-' + ym });
+      }
+    });
+    return res.sort((a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0);
+  }
+  function pendientesDesde(desde, hasta) { return ocurrencias(ymDe(desde) + '-01', hasta).filter(o => !o.pago && (o.fecha >= desde || o.estado === 'retrasado')); }
+
+  function previstoFinMes() {
+    const h = hoy(), y = +h.slice(0, 4), mm = +h.slice(5, 7);
+    const fin = h.slice(0, 8) + pad(ultimoDia(y, mm));
+    const sal = saldoHoy();
+    const pend = ocurrencias(h.slice(0, 8) + '01', fin).filter(o => !o.pago);
+    const ingresos = pend.filter(o => o.r.tipo === 'ingreso').reduce((s, o) => s + o.importe, 0);
+    const recibos = pend.filter(o => o.r.tipo === 'gasto').reduce((s, o) => s + o.importe, 0);
+    const desde = ultimaImportada() || h;
+    const hace90 = sumaDias(desde, -90);
+    const variable = -D.movs.filter(m => m.tipo === 'gasto' && !m.recurrente && m.fecha > hace90 && m.fecha <= desde).reduce((s, m) => s + m.importe, 0);
+    const diario = Math.max(0, variable / 90);
+    const dias = Math.max(0, difDias(desde > h ? h : desde, fin));
+    const estimadoVar = diario * dias;
+    return { saldo: sal.total, falta: sal.falta, ingresos, recibos, diario, dias, estimadoVar, desde, total: sal.total + ingresos - recibos - estimadoVar, pend };
+  }
+
+  function hucha() {
+    const irr = D.recs.filter(r => r.activo && r.tipo === 'gasto' && r.frecuencia !== 'mensual' && (r.meses || []).length && r.meses.length < 12);
+    const anual = irr.reduce((s, r) => s + r.meses.reduce((t, m) => t + (r.importesMes && r.importesMes[m] != null ? num(r.importesMes[m]) : r.importe), 0), 0);
+    const ym = ymDe(hoy());
+    const ids = new Set(corrientes().map(c => c.id));
+    const neto = D.movs.filter(m => m.tipo === 'traspaso' && ids.has(m.cuenta) && ymDe(m.fecha) === ym).reduce((s, m) => s + m.importe, 0);
+    const ahorro = D.cuentas.filter(c => c.clase === 'ahorro').map(saldoCuenta).filter(v => v != null);
+    return { irr, anual, mensual: anual / 12, neto, ahorro: ahorro.length ? ahorro.reduce((a, b) => a + b, 0) : null };
+  }
+
+  const gastoDe = movs => -movs.filter(m => m.tipo === 'gasto').reduce((s, m) => s + m.importe, 0);
+  function porMes() {
+    const r = {};
+    D.movs.forEach(m => { const k = ymDe(m.fecha); (r[k] = r[k] || []).push(m); });
+    return r;
+  }
+
+  function categoriza(m, titularExtra) {
+    const tit = (D.config.titulares || []).concat(titularExtra ? [titularExtra] : []);
+    return P.categoriza(m, D.reglas, tit);
+  }
+  function enlazaRecurrentes(movs) {
+    const cambiados = [];
+    movs.forEach(m => {
+      if (m.recurrente || m.tipo === 'traspaso') return;
+      const r = D.recs.find(r => r.activo && P.coincideRecurrente(m, r));
+      if (r) { m.recurrente = r.id; cambiados.push(m); }
+    });
+    return cambiados;
+  }
+  function sugerencias() {
+    const descartados = new Set(D.config.descartados || []);
+    return P.detectaRecurrentes(D.movs.filter(m => m.estado !== 'provisional'))
+      .filter(p => !descartados.has(p.patron) && !D.recs.some(r => r.patron === p.patron || P.coincideRecurrente({ nombre: p.nombre, concepto: p.nombre, importe: p.tipo === 'ingreso' ? 1 : -1 }, r)));
+  }
+
+  // ---------- Calendario (con retardo para agrupar cambios) ----------
+  let tCal = null;
+  function programaCalendario() { clearTimeout(tCal); tCal = setTimeout(sincronizaCalendario, 4000); }
+  async function sincronizaCalendario(forzar) {
+    const h = hoy();
+    const eventos = ocurrencias(h, sumaDias(h, 120)).filter(o => o.r.tipo === 'gasto' && !o.pago).map(o => ({
+      clave: o.clave, fecha: o.fecha,
+      titulo: o.r.nombre + ' · ' + (o.estimado ? '≈ ' : '') + euros(o.importe),
+      descripcion: o.r.categoria + ' › ' + o.r.subcategoria + (o.estimado ? '\nImporte estimado.' : ''),
+      avisoDias: o.r.avisoDias || D.config.avisoDias || 3 }));
+    const datos = { eventos, importar: D.config.avisoImportar === false ? null : { dia: 'MONDAY', hora: 18 } };
+    const firma = JSON.stringify(datos);
+    if (!forzar && firma === (await BD.get('firmaCal'))) return;
+    try { const r = await llamar('calendario', datos); await BD.set('firmaCal', firma); if (forzar) aviso('Calendario actualizado: ' + r.creados + ' avisos'); }
+    catch (e) { if (forzar) aviso('No se pudo actualizar el calendario: ' + e.message); }
+  }
+
+  // ---------- Interfaz: utilidades ----------
+  let tToast;
+  function aviso(t) { const el = $('#toast'); el.textContent = t; el.classList.remove('oculto'); clearTimeout(tToast); tToast = setTimeout(() => el.classList.add('oculto'), 3200); }
+  const ICO = {
+    buscar: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>',
+    ajustes: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>',
+    menos: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>',
+    mas: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    importar: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>',
+    hucha: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11a7 6 0 0 1 13-2h2v4l-2 1v3h-3v-2H9v2H6v-3a6 6 0 0 1-2-3z"/><path d="M10 6h4"/></svg>',
+    atras: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+    izq: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
+    der: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+    huella: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M7 4.5A9 9 0 0 1 21 12M3 9a9 9 0 0 1 2-3M3 13v-1M12 12v3a6 6 0 0 1-1 3.5M8 21a10 10 0 0 0 1-6v-3a3 3 0 0 1 6 0v1M18 15a14 14 0 0 1-1 5M6 18a8 8 0 0 0 1-3v-3a5 5 0 0 1 10 0"/></svg>'
+  };
+  const filaMov = m => `<button class="fila" data-acc="verMov" data-id="${esc(m.id)}">
+      <span class="ico" aria-hidden="true">${esc(iniciales(m.nombre))}</span>
+      <span class="cuerpo"><span class="tit">${esc(m.nombre)}</span><span class="sub ${m.estado === 'provisional' ? 'aviso' : ''}" style="display:block">${m.estado === 'provisional' ? 'Provisional · ' : ''}${esc(m.tipo === 'traspaso' ? 'Traspaso' : m.categoria + ' › ' + m.subcategoria)} · ${fechaCorta(m.fecha)}${m.nota ? ' · ' + esc(m.nota) : ''}</span></span>
+      <span class="imp ${m.importe > 0 ? 'pos' : ''}">${euros(m.importe, m.importe > 0)}</span></button>`;
+  const filaOcu = o => `<button class="fila" data-acc="verRec" data-id="${esc(o.r.id)}" data-ym="${o.ym}">
+      <span class="fecha-b"><b>${+o.fecha.slice(8)}</b><small>${MES3[+o.fecha.slice(5, 7) - 1]}</small></span>
+      <span class="cuerpo"><span class="tit">${esc(o.r.nombre)}</span><span class="sub ${o.estado === 'retrasado' || o.estimado ? 'aviso' : o.pago ? 'ok' : ''}" style="display:block">${o.pago ? 'Pagado · ' + fechaCorta(o.pago.fecha) : o.estado === 'retrasado' ? 'Aún no ha pasado por el banco' : o.estimado ? 'Estimado · por confirmar' : esc(o.r.categoria + ' › ' + o.r.subcategoria)}</span></span>
+      <span class="imp ${o.r.tipo === 'ingreso' ? 'pos' : ''}">${o.estimado ? '≈ ' : ''}${o.r.tipo === 'ingreso' ? '+' : ''}${euros(o.pago ? Math.abs(o.pago.importe) : o.importe)}</span></button>`;
+
+  function opcionesCat(tipo, actual) {
+    const grupos = P.CATEGORIAS[tipo] || P.CATEGORIAS.gasto;
+    return Object.keys(grupos).map(c => `<option ${c === actual ? 'selected' : ''}>${esc(c)}</option>`).join('');
+  }
+  function opcionesSub(tipo, cat, actual) {
+    const subs = (P.CATEGORIAS[tipo] || {})[cat] || [];
+    return subs.map(s => `<option ${s === actual ? 'selected' : ''}>${esc(s)}</option>`).join('');
+  }
+
+  // ---------- Pintado ----------
+  function pinta() {
+    const nav = $('#nav');
+    if (S.bloqueado || !S.cfg) { nav.classList.add('oculto'); return; }
+    nav.classList.remove('oculto');
+    nav.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === S.vista));
+    const v = { inicio: vInicio, prevision: vPrevision, estadisticas: vEstadisticas, coches: vCoches, buscar: vBuscar, ajustes: vAjustes, recibos: vRecibos }[S.vista] || vInicio;
+    const y = S.vista === S.vistaPintada ? window.scrollY : 0;
+    $('#raiz').innerHTML = v();
+    S.vistaPintada = S.vista;
+    window.scrollTo(0, y);
+    if (S.vista === 'buscar') { const i = $('#q'); if (i && S.enfocaBusca) { i.focus(); S.enfocaBusca = false; } }
+  }
+  function bandaConexion() {
+    return S.sinConexion ? `<div class="banda"><span>${cola.length ? 'Sin conexión: ' + cola.length + ' cambio(s) por enviar' : 'Sin conexión con tu hoja de Google'}</span><button class="mini" data-acc="reintentar">Reintentar</button></div>` : '';
+  }
+
+  function vInicio() {
+    const p = previstoFinMes();
+    const h = hoy();
+    const prox = pendientesDesde(h, sumaDias(h, 30)).filter(o => o.r.tipo === 'gasto');
+    const ult = D.movs.slice().sort((a, b) => a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0).slice(0, 5);
+    const sinCat = D.movs.filter(m => m.subcategoria === 'Varios' && m.tipo === 'gasto' && !m.nota).length;
+    const sug = D.recs.length < 60 ? sugerencias().length : 0;
+    const instalar = !matchMedia('(display-mode: standalone)').matches && !navigator.standalone && !D.config._sinInstalar;
+    return `<div class="hero">
+      <div class="hero-top">
+        <button class="buscador" data-acc="ir" data-v="buscar" data-foco="1">${ICO.buscar}<span>Buscar: ruedas, ITV, seguro…</span></button>
+        <button class="redondo" data-acc="ir" data-v="ajustes" aria-label="Ajustes">${ICO.ajustes}</button>
+      </div>
+      <div class="saldo">
+        <div class="lbl">Saldo hoy · ${fechaD(h).getDate()} de ${MESES[fechaD(h).getMonth()]}</div>
+        <div class="cifra">${D.cuentas.length ? euros(p.saldo) : '—'}</div>
+        <button class="chip-previsto" data-acc="desglose"><span>Previsto a fin de mes</span><span>${D.cuentas.length ? euros(p.total) : '—'}</span></button>
+        <div class="nota">${p.recibos > 0 ? 'Faltan por pasar ' + euros(p.recibos) + ' en recibos' : D.recs.length ? 'No quedan recibos este mes' : 'Importa tus extractos para empezar'}</div>
+      </div>
+      <div class="acciones">
+        <button class="accion" data-acc="nuevo" data-tipo="gasto"><i>${ICO.menos}</i>Gasto</button>
+        <button class="accion" data-acc="nuevo" data-tipo="ingreso"><i>${ICO.mas}</i>Ingreso</button>
+        <button class="accion" data-acc="importar"><i>${ICO.importar}</i>Importar</button>
+        <button class="accion" data-acc="ir" data-v="prevision"><i>${ICO.hucha}</i>Hucha</button>
+      </div>
+    </div>
+    <div class="pagina">
+      ${bandaConexion()}
+      ${p.falta.length ? `<div class="banda"><span>Falta el saldo de ${p.falta.map(c => esc(c.nombre)).join(' y ')}: sin él, el saldo no es completo.</span><button class="mini" data-acc="ir" data-v="ajustes">Poner</button></div>` : ''}
+      ${instalar ? `<div class="banda"><span>${S.instalable ? 'Instala Prévium para abrirla como una app.' : 'Para instalarla: menú del navegador › «Añadir a pantalla de inicio».'}</span>${S.instalable ? '<button class="mini on" data-acc="instalar">Instalar</button>' : '<button class="mini" data-acc="noInstalar">Ocultar</button>'}</div>` : ''}
+      ${sug ? `<div class="banda"><span>He detectado ${sug} recibo(s) que se repiten.</span><button class="mini on" data-acc="sugerencias">Revisar</button></div>` : ''}
+      <section class="tarjeta lista">
+        <div class="t-cab"><h2>Próximos recibos</h2><a href="#" data-acc="ir" data-v="prevision">Ver previsión</a></div>
+        <div class="sub">Próximos 30 días</div>
+        ${prox.length ? prox.slice(0, 4).map(filaOcu).join('') : `<div class="vacio">${D.recs.length ? 'Nada en los próximos 30 días' : 'Aún no hay recibos. Importa tus extractos y revisa las sugerencias.'}</div>`}
+      </section>
+      <section class="tarjeta lista">
+        <div class="t-cab"><h2>Últimos movimientos</h2><a href="#" data-acc="ir" data-v="buscar">Ver todos</a></div>
+        ${sinCat ? `<button class="fila" data-acc="sinCategoria"><span class="cuerpo"><span class="tit aviso">${sinCat} movimiento(s) sin categoría</span><span class="sub" style="display:block">Asígnalos una vez y Prévium lo recordará</span></span>${ICO.der}</button>` : ''}
+        ${ult.length ? ult.map(filaMov).join('') : '<div class="vacio">Sin movimientos todavía</div>'}
+      </section>
+    </div>`;
+  }
+
+  function vPrevision() {
+    const h = hoy();
+    const hasta = S.rango === 30 ? sumaDias(h, 30) : S.rango === 90 ? sumaDias(h, 92) : sumaDias(h, 366);
+    const lista = pendientesDesde(h, hasta);
+    const hu = hucha();
+    const apartado = Math.max(0, -hu.neto), rescatado = Math.max(0, hu.neto);
+    const pct = hu.mensual ? Math.min(100, Math.round(apartado / hu.mensual * 100)) : 0;
+    // Recibos por mes (6 meses)
+    const ym0 = ymDe(h);
+    const meses = [...Array(6)].map((_, i) => ymSuma(ym0, i));
+    const todas = ocurrencias(ym0 + '-01', meses[5] + '-31').filter(o => o.r.tipo === 'gasto');
+    const tot = meses.map(ym => todas.filter(o => o.ym === ym).reduce((s, o) => s + o.importe, 0));
+    const max = Math.max(...tot, 1), media = tot.reduce((a, b) => a + b, 0) / tot.length;
+    const cargados = meses.filter((ym, i) => tot[i] > media * 1.2).map(ym => nombreMes(ym));
+    let grupos = '', mesAct = '';
+    lista.forEach(o => {
+      if (o.ym !== mesAct) {
+        mesAct = o.ym;
+        const t = lista.filter(x => x.ym === o.ym && x.r.tipo === 'gasto').reduce((s, x) => s + x.importe, 0);
+        grupos += `<div class="mes-sep"><span>${nombreMes(o.ym)} ${o.ym.slice(0, 4)}</span><span>${euros(t)}</span></div>`;
+      }
+      grupos += filaOcu(o);
+    });
+    return `<div class="cab"><h1>Previsión</h1><button class="mini" data-acc="ir" data-v="recibos">Todos los recibos</button></div>
+    <div class="pagina">
+      <div class="seg" role="group" aria-label="Periodo">
+        ${[[30, '30 días'], [90, '3 meses'], [365, '12 meses']].map(([v, t]) => `<button class="${S.rango === v ? 'on' : ''}" data-acc="rango" data-v="${v}">${t}</button>`).join('')}
+      </div>
+      <section class="tarjeta">
+        <div class="t-cab"><h2>Hucha de irregulares</h2><span class="sub">${esc(nombreMes(ym0))}</span></div>
+        ${hu.irr.length ? `<div style="display:flex;align-items:baseline;gap:8px;margin-top:8px"><span style="font-size:30px;font-weight:700">${eurosCorto(hu.mensual)}</span><span class="sub" style="font-size:13px;color:#C9D6C5">para apartar cada mes</span></div>
+        <div class="progreso"><i style="width:${pct}%"></i></div>
+        <div class="sub" style="display:flex;justify-content:space-between;margin-top:6px"><span>Apartado este mes: ${euros(apartado)}</span><span>${rescatado ? '<span class="aviso">Rescatado: ' + euros(rescatado) + '</span>' : apartado >= hu.mensual ? '<span class="ok">Cubierto</span>' : 'Faltan ' + euros(hu.mensual - apartado)}</span></div>
+        <div class="sub" style="margin-top:10px">${esc(hu.irr.length)} recibos irregulares suman ${euros(hu.anual)} al año${hu.ahorro != null ? ' · En ahorro: ' + euros(hu.ahorro) : ''}</div>`
+        : '<div class="vacio">Cuando aceptes recibos anuales o de algunos meses (seguros, IBI, gasóleo…), aquí verás cuánto apartar cada mes.</div>'}
+      </section>
+      <section class="tarjeta">
+        <h2 style="font-size:17px;margin-bottom:10px">Recibos por mes</h2>
+        <div class="barras" style="height:96px">${meses.map((ym, i) => `<div class="barra ${tot[i] > media * 1.2 ? 'alto' : i === 0 ? 'on' : ''}"><i style="height:${Math.max(3, Math.round(tot[i] / max * 70))}px"></i><span>${nombreMes(ym, true)}</span></div>`).join('')}</div>
+        <div class="sub" style="margin-top:8px">${cargados.length ? '<span class="aviso">■</span> Meses cargados: ' + cargados.join(', ') : 'Sin meses especialmente cargados'}</div>
+      </section>
+      <section class="tarjeta lista">
+        ${grupos || '<div class="vacio">No hay recibos pendientes en este periodo</div>'}
+      </section>
+      <button class="btn sec" data-acc="nuevoRec">${ICO.mas} Añadir recibo o ingreso fijo</button>
+    </div>`;
+  }
+
+  function vRecibos() {
+    const g = D.recs.filter(r => r.tipo === 'gasto').sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    const i = D.recs.filter(r => r.tipo === 'ingreso');
+    const desc = r => r.frecuencia === 'mensual' ? 'Cada mes · día ' + r.dia : (r.meses || []).map(m => MES3[m - 1]).join(', ') + ' · día ' + r.dia;
+    const fila = r => `<button class="fila" data-acc="verRec" data-id="${esc(r.id)}"><span class="cuerpo"><span class="tit" style="${r.activo ? '' : 'opacity:.5'}">${esc(r.nombre)}</span><span class="sub" style="display:block">${esc(desc(r))}${r.vehiculo ? ' · ' + esc(r.vehiculo) : ''}${r.activo ? '' : ' · desactivado'}</span></span><span class="imp ${r.tipo === 'ingreso' ? 'pos' : ''}">${r.estimado ? '≈ ' : ''}${euros(r.importe)}</span></button>`;
+    return `<div class="cab"><button class="redondo" data-acc="atras" aria-label="Volver">${ICO.atras}</button><h1>Recibos</h1></div>
+    <div class="pagina">
+      <section class="tarjeta lista"><div class="t-cab"><h2>Gastos fijos</h2><span class="sub">${g.length}</span></div>${g.map(fila).join('') || '<div class="vacio">Ninguno</div>'}</section>
+      <section class="tarjeta lista"><div class="t-cab"><h2>Ingresos fijos</h2><span class="sub">${i.length}</span></div>${i.map(fila).join('') || '<div class="vacio">Ninguno</div>'}</section>
+      <button class="btn sec" data-acc="sugerencias">Revisar sugerencias</button>
+      <button class="btn sec" data-acc="nuevoRec">${ICO.mas} Añadir</button>
+    </div>`;
+  }
+
+  function sparkline(vals, color) {
+    const max = Math.max(...vals, 1), n = vals.length;
+    const pts = vals.map((v, i) => (i * 140 / (n - 1)).toFixed(1) + ' ' + (30 - v / max * 26).toFixed(1)).join(' L');
+    return `<svg viewBox="0 0 140 34" preserveAspectRatio="none" aria-hidden="true"><path d="M${pts}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/></svg>`;
+  }
+  function vEstadisticas() {
+    const pm = porMes();
+    const conDatos = Object.keys(pm).sort();
+    if (!conDatos.length) return `<div class="cab"><h1>Estadísticas</h1></div><div class="pagina"><div class="tarjeta vacio">Importa tus extractos para ver estadísticas.</div></div>`;
+    // Por defecto, el último mes completo: el mes en curso se ve con la flecha.
+    const ultimo = conDatos[conDatos.length - 1];
+    const ym = S.mesEst || (ultimo === ymDe(hoy()) && conDatos.length > 1 ? conDatos[conDatos.length - 2] : ultimo);
+    S.mesVisto = ym;
+    const ant = conDatos.filter(k => k < ym).slice(-12);
+    const gasto = k => gastoDe(pm[k] || []);
+    const total = gasto(ym);
+    // Mes en curso: se compara con la parte proporcional de la media (hasta hoy).
+    const h = hoy(), enCurso = ym === ymDe(h);
+    // En el mes en curso no se compara: los recibos fijos llegan a principio de mes y falsearían el porcentaje.
+    const mediaMes = ant.length ? ant.reduce((s, k) => s + gasto(k), 0) / ant.length : 0;
+    const media = enCurso ? 0 : mediaMes;
+    const dif = media ? Math.round((total - media) / media * 100) : 0;
+    const ocho = [...Array(8)].map((_, i) => ymSuma(ym, i - 7));
+    const vals = ocho.map(gasto), max = Math.max(...vals, mediaMes, 1);
+    const ingresos = (pm[ym] || []).filter(m => m.tipo === 'ingreso').reduce((s, m) => s + m.importe, 0);
+    const cats = Object.keys(P.CATEGORIAS.gasto).map(c => {
+      const de = k => -(pm[k] || []).filter(m => m.tipo === 'gasto' && m.categoria === c).reduce((s, m) => s + m.importe, 0);
+      const v = de(ym), med = ant.length ? ant.reduce((s, k) => s + de(k), 0) / ant.length : 0;
+      return { c, v, med, d: med ? Math.round((v - med) / med * 100) : 0, serie: ocho.map(de) };
+    }).filter(x => x.v > 0 || x.med > 0).sort((a, b) => b.v - a.v);
+    const lineaMedia = Math.round(mediaMes / max * 90);
+    return `<div class="cab"><h1>Estadísticas</h1>
+      <button class="redondo" data-acc="mesEst" data-d="-1" aria-label="Mes anterior">${ICO.izq}</button>
+      <span style="min-width:96px;text-align:center;font-size:14px">${esc(nombreMes(ym))} ${ym.slice(0, 4)}</span>
+      <button class="redondo" data-acc="mesEst" data-d="1" aria-label="Mes siguiente" ${ym >= conDatos[conDatos.length - 1] ? 'disabled style="opacity:.3"' : ''}>${ICO.der}</button></div>
+    <div class="pagina">
+      <section class="tarjeta">
+        <div class="sub" style="font-size:13px">${enCurso ? 'Gasto del mes en curso (hasta el día ' + (+h.slice(8)) + ')' : 'Gasto del mes'}</div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-top:2px;flex-wrap:wrap">
+          <span style="font-size:30px;font-weight:700">${euros(total)}</span>
+          ${media ? `<span style="font-size:13px;font-weight:600;padding:4px 10px;border-radius:12px;${dif > 0 ? 'color:#F2A65A;background:rgba(242,166,90,.14)' : 'color:#8BE07A;background:rgba(139,224,122,.12)'}">${dif > 0 ? '+' : ''}${dif} % sobre tu media</span>` : enCurso ? '<span class="sub">La comparación sale al cerrar el mes</span>' : ''}
+        </div>
+        <div style="position:relative;height:120px;margin-top:14px">
+          ${media ? `<div style="position:absolute;left:0;right:0;bottom:${19 + lineaMedia}px;border-top:1px dashed #8A918A"></div><div style="position:absolute;left:0;bottom:${23 + lineaMedia}px;font-size:11px;color:#C9D6C5">Media ${eurosCorto(mediaMes)}</div>` : ''}
+          <div class="barras" style="height:100%">${ocho.map((k, i) => `<button class="barra ${k === ym ? 'on' : ''}" data-acc="mesEst" data-ym="${k}" aria-label="${nombreMes(k)}"><i style="height:${Math.round(vals[i] / max * 90)}px"></i><span>${nombreMes(k, true)}</span></button>`).join('')}</div>
+        </div>
+        <div class="sub" style="display:flex;justify-content:space-between;margin-top:10px"><span>Ingresos: <span class="pos">${euros(ingresos)}</span></span><span>Diferencia: ${euros(ingresos - total, true)}</span></div>
+      </section>
+      <div class="rejilla">${cats.map(x => `<button class="cat" data-acc="verCat" data-c="${esc(x.c)}" data-ym="${ym}">
+        <div class="n"><span>${esc(x.c)}</span>${x.med && !enCurso ? `<span class="${x.d > 5 ? 'aviso' : 'ok'}" style="font-size:12px">${x.d > 0 ? '+' : ''}${x.d} %</span>` : ''}</div>
+        ${sparkline(x.serie, x.d > 5 && !enCurso ? '#F2A65A' : '#6FCB5C')}
+        <div class="v">${euros(x.v)}</div></button>`).join('')}</div>
+    </div>`;
+  }
+
+  function vCoches() {
+    const veh = D.config.vehiculos && D.config.vehiculos.length ? D.config.vehiculos : ['Kadjar', 'Focus'];
+    const v = veh.includes(S.coche) ? S.coche : veh[0];
+    const h = hoy();
+    const hist = D.mant.filter(m => m.vehiculo === v).sort((a, b) => a.fecha < b.fecha ? 1 : -1);
+    const prox = [];
+    D.mant.filter(m => m.vehiculo === v && m.proxima && m.proxima >= sumaDias(h, -30)).forEach(m => {
+      if (!D.mant.some(x => x.vehiculo === v && x.tipo === m.tipo && x.fecha > m.fecha)) prox.push({ t: m.tipo, f: m.proxima });
+    });
+    ocurrencias(h, sumaDias(h, 366)).filter(o => o.r.vehiculo === v && !o.pago).forEach(o => { if (!prox.some(p => p.t === o.r.nombre)) prox.push({ t: o.r.nombre, f: o.fecha, imp: o.importe }); });
+    prox.sort((a, b) => a.f < b.f ? -1 : 1);
+    const asignados = new Set(D.mant.map(m => m.movimiento).filter(Boolean));
+    const libres = D.movs.filter(m => m.categoria === 'Coche' && ['ITV', 'Taller y ruedas'].includes(m.subcategoria) && !asignados.has(m.id)).sort((a, b) => a.fecha < b.fecha ? 1 : -1);
+    const anio = h.slice(0, 4);
+    const gastado = hist.filter(m => m.fecha.startsWith(anio)).reduce((s, m) => s + num(m.importe), 0);
+    return `<div class="cab"><h1>Coches</h1></div>
+    <div class="pagina">
+      <div class="seg" role="group" aria-label="Vehículo">${veh.map(x => `<button class="${x === v ? 'on' : ''}" data-acc="coche" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+      <section class="tarjeta lista">
+        <div class="t-cab"><h2>Próximo</h2></div>
+        ${prox.length ? prox.slice(0, 5).map(p => { const d = difDias(h, p.f); return `<div class="fila"><span class="fecha-b"><b>${+p.f.slice(8)}</b><small>${MES3[+p.f.slice(5, 7) - 1]}</small></span><span class="cuerpo"><span class="tit">${esc(p.t)}</span><span class="sub" style="display:block">${fechaLarga(p.f)}${p.imp ? ' · ' + euros(p.imp) : ''}</span></span><span class="${d < 31 ? 'aviso' : 'sub'}" style="font-size:13px">${d < 0 ? 'vencido' : d === 0 ? 'hoy' : 'en ' + d + ' días'}</span></div>`; }).join('')
+        : '<div class="vacio">Pon la «próxima fecha» al anotar una ITV o una revisión, y asigna a este coche su seguro y su sello en Recibos.</div>'}
+      </section>
+      <section class="tarjeta lista">
+        <div class="t-cab"><h2>Historial</h2><span class="sub">En ${anio}: ${euros(gastado)}</span></div>
+        ${hist.length ? hist.map(m => `<button class="fila" data-acc="verMant" data-id="${esc(m.id)}"><span class="ico" aria-hidden="true">${esc(iniciales(m.tipo))}</span><span class="cuerpo"><span class="tit">${esc(m.tipo)}${m.nota ? ' · ' + esc(m.nota) : ''}</span><span class="sub" style="display:block">${fechaLarga(m.fecha)}${m.km ? ' · ' + Number(m.km).toLocaleString('es-ES') + ' km' : ''}${m.taller ? ' · ' + esc(m.taller) : ''}</span></span><span class="imp">${m.importe !== '' ? euros(m.importe) : ''}</span></button>`).join('')
+        : '<div class="vacio">Sin anotaciones de este coche</div>'}
+      </section>
+      ${libres.length ? `<section class="tarjeta lista"><div class="t-cab"><h2>Del banco, sin asignar</h2><span class="sub">${libres.length}</span></div><div class="sub">Toca uno para pasarlo al historial de un coche</div>${libres.slice(0, 6).map(m => `<button class="fila" data-acc="nuevoMant" data-mov="${esc(m.id)}"><span class="cuerpo"><span class="tit">${esc(m.nombre)}</span><span class="sub" style="display:block">${esc(m.subcategoria)} · ${fechaLarga(m.fecha)}</span></span><span class="imp">${euros(m.importe)}</span></button>`).join('')}</section>` : ''}
+      <button class="btn" data-acc="nuevoMant">${ICO.mas} Añadir mantenimiento</button>
+    </div>`;
+  }
+
+  function buscaMovs() {
+    const b = S.busca;
+    const toks = P.normaliza(b.q).split(' ').filter(Boolean);
+    const h = hoy();
+    const desde = b.periodo === 'mes' ? h.slice(0, 8) + '01' : b.periodo === '3m' ? sumaDias(h, -92) : b.periodo === 'anio' ? sumaDias(h, -366) : '';
+    return D.movs.filter(m => {
+      if (desde && m.fecha < desde) return false;
+      if (b.tipo && m.tipo !== b.tipo) return false;
+      if (b.cat && m.categoria !== b.cat) return false;
+      if (b.ym && ymDe(m.fecha) !== b.ym) return false;
+      if (b.sinCat && !(m.subcategoria === 'Varios' && m.tipo === 'gasto' && !m.nota)) return false;
+      if (!toks.length) return true;
+      const t = P.normaliza([m.nombre, m.concepto, m.detalle, m.nota, m.categoria, m.subcategoria, (cuenta(m.cuenta) || {}).nombre].join(' ')) + ' ' + Math.abs(m.importe).toFixed(2) + ' ' + Math.abs(m.importe).toFixed(2).replace('.', ',');
+      return toks.every(k => t.includes(k));
+    }).sort((a, b) => a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0);
+  }
+  function vBuscar() {
+    const b = S.busca;
+    const res = buscaMovs();
+    const total = res.reduce((s, m) => s + (m.tipo === 'traspaso' ? 0 : m.importe), 0);
+    let html = '', mes = '';
+    res.slice(0, 300).forEach(m => {
+      const k = ymDe(m.fecha);
+      if (k !== mes) { mes = k; html += `<div class="mes-sep"><span>${nombreMes(k)} ${k.slice(0, 4)}</span></div>`; }
+      html += filaMov(m);
+    });
+    const chip = (campo, v, t) => `<button class="mini ${b[campo] === v ? 'on' : ''}" data-acc="filtro" data-campo="${campo}" data-v="${esc(v)}">${t}</button>`;
+    return `<div class="cab"><button class="redondo" data-acc="atras" aria-label="Volver">${ICO.atras}</button>
+      <label class="buscador" style="background:var(--tarjeta)">${ICO.buscar}<span class="sr">Buscar movimientos</span><input id="q" type="search" value="${esc(b.q)}" placeholder="Ruedas, ITV, seguro, 286…" autocomplete="off" style="flex:1;min-width:0;border:0;background:transparent;font-size:16px;outline:none"></label></div>
+    <div class="pagina">
+      <div class="chips">${chip('periodo', 'todo', 'Todo')}${chip('periodo', 'mes', 'Este mes')}${chip('periodo', '3m', '3 meses')}${chip('periodo', 'anio', '12 meses')}</div>
+      <div class="chips">${chip('tipo', '', 'Todos')}${chip('tipo', 'gasto', 'Gastos')}${chip('tipo', 'ingreso', 'Ingresos')}${chip('tipo', 'traspaso', 'Traspasos')}</div>
+      <div class="chips">${chip('cat', '', 'Todas')}${Object.keys(P.CATEGORIAS.gasto).map(c => chip('cat', c, esc(c))).join('')}</div>
+      ${b.ym || b.sinCat ? `<div class="banda"><span>${b.sinCat ? 'Solo sin categoría' : 'Solo ' + nombreMes(b.ym) + ' ' + b.ym.slice(0, 4)}</span><button class="mini" data-acc="quitaFiltroExtra">Quitar</button></div>` : ''}
+      <div class="sub">${res.length} resultado(s)${res.length ? ' · ' + euros(total, true) : ''}${res.length > 300 ? ' · se muestran los 300 más recientes' : ''}</div>
+      <section class="tarjeta lista" style="padding-top:2px">${html || '<div class="vacio">Sin resultados</div>'}</section>
+    </div>`;
+  }
+
+  function vAjustes() {
+    const veh = (D.config.vehiculos && D.config.vehiculos.length ? D.config.vehiculos : ['Kadjar', 'Focus']).join(', ');
+    const cuentas = D.cuentas.slice().sort((a, b) => a.orden - b.orden);
+    return `<div class="cab"><button class="redondo" data-acc="atras" aria-label="Volver">${ICO.atras}</button><h1>Ajustes</h1></div>
+    <div class="pagina">
+      <section class="tarjeta lista"><div class="t-cab"><h2>Cuentas</h2><button class="mini" data-acc="nuevaCuenta">Añadir</button></div>
+        ${cuentas.map(c => { const s = saldoCuenta(c); return `<button class="fila" data-acc="verCuenta" data-id="${esc(c.id)}"><span class="cuerpo"><span class="tit">${esc(c.nombre)}</span><span class="sub" style="display:block">${c.clase === 'ahorro' ? 'Ahorro' : 'Corriente'}${c.fechaBase ? ' · saldo base del ' + fechaCorta(c.fechaBase) : ''}</span></span><span class="imp ${s == null ? 'aviso' : ''}">${s == null ? 'Sin saldo' : euros(s)}</span></button>`; }).join('') || '<div class="vacio">Se crean solas al importar</div>'}
+      </section>
+      <section class="tarjeta" style="display:flex;flex-direction:column;gap:12px"><h2 style="font-size:17px">Avisos en Google Calendar</h2>
+        <div class="sub">Los recibos de los próximos 4 meses se ponen en tu calendario «Prévium», con un aviso a las 9:00 los días que elijas antes.</div>
+        <label class="campo">Días de antelación por defecto<input id="avisoDias" type="number" inputmode="numeric" min="1" max="28" value="${esc(D.config.avisoDias || 3)}"></label>
+        <label class="check"><input type="checkbox" id="avisoImportar" ${D.config.avisoImportar === false ? '' : 'checked'}> Recordarme importar los extractos los lunes a las 18:00</label>
+        <div class="fila-btns"><button class="mini on" data-acc="guardaAvisos">Guardar</button><button class="mini" data-acc="calendarioYa">Actualizar el calendario ahora</button></div>
+      </section>
+      <section class="tarjeta" style="display:flex;flex-direction:column;gap:12px"><h2 style="font-size:17px">Coches</h2>
+        <label class="campo">Nombres, separados por comas<input id="vehiculos" value="${esc(veh)}"></label>
+        <button class="mini on" data-acc="guardaVehiculos" style="align-self:flex-start">Guardar</button>
+      </section>
+      <section class="tarjeta lista"><div class="t-cab"><h2>Reglas aprendidas</h2><span class="sub">${D.reglas.length}</span></div>
+        ${D.reglas.map(r => `<div class="fila"><span class="cuerpo"><span class="tit">«${esc(r.patron)}»</span><span class="sub" style="display:block">${esc(r.tipo === 'traspaso' ? 'Traspaso' : r.categoria + ' › ' + r.subcategoria)}</span></span><button class="mini" data-acc="borraRegla" data-p="${esc(r.patron)}">Quitar</button></div>`).join('') || '<div class="vacio">Se crean al marcar «Aplicar a todos los parecidos» en un movimiento</div>'}
+      </section>
+      <section class="tarjeta" style="display:flex;flex-direction:column;gap:10px"><h2 style="font-size:17px">Seguridad</h2>
+        <button class="btn sec" data-acc="cambiaPin">Cambiar el PIN</button>
+        ${S.cfg.huella ? '<button class="btn sec" data-acc="quitaHuella">Desactivar la huella</button>' : '<button class="btn sec" data-acc="ponHuella">Entrar con huella</button>'}
+        <button class="btn sec" data-acc="bloquear">Bloquear ahora</button>
+      </section>
+      <section class="tarjeta" style="display:flex;flex-direction:column;gap:10px"><h2 style="font-size:17px">Conexión y datos</h2>
+        <div class="sub">Tus datos se guardan en tu hoja de Google; el móvil guarda una copia para ir rápido y funcionar sin conexión.</div>
+        <button class="btn sec" data-acc="recargar">Recargar desde la hoja</button>
+        <button class="btn sec" data-acc="copia">Descargar copia de seguridad</button>
+        <button class="btn sec" data-acc="conexion">Cambiar la URL o la clave</button>
+      </section>
+      <div class="sub" style="text-align:center">Prévium ${APP_VERSION}</div>
+    </div>`;
+  }
+
+  // ---------- Bloqueo y primera configuración ----------
+  function vBienvenida() {
+    $('#raiz').innerHTML = `<div class="bloqueo"><img src="iconos/icono-192.png" alt=""><div class="tit-app">Prévium</div>
+      <form class="inicio-cfg" id="fCfg">
+        <div class="sub" style="text-align:center">Conecta la app con tu hoja de Google (lo explica el archivo LEEME del repositorio).</div>
+        <label class="campo">URL de la aplicación web<input name="url" type="url" required placeholder="https://script.google.com/macros/s/…/exec" value="${esc(S.cfg && S.cfg.url || '')}"></label>
+        <label class="campo">Clave<input name="clave" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <label class="campo">Crea un PIN (4 a 6 cifras)<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,6}" required></label>
+        <label class="campo">Repite el PIN<input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4,6}" required></label>
+        <button class="btn" type="submit">Conectar</button>
+      </form></div>`;
+    $('#fCfg').onsubmit = async e => {
+      e.preventDefault();
+      const f = new FormData(e.target), url = f.get('url').trim(), clave = f.get('clave').trim(), pin = f.get('pin'), pin2 = f.get('pin2');
+      if (pin !== pin2) return aviso('Los PIN no coinciden');
+      if (!/^https:\/\/script\.google\.com\//.test(url)) return aviso('La URL debe empezar por https://script.google.com/');
+      const btn = e.target.querySelector('button'); btn.disabled = true; btn.textContent = 'Comprobando…';
+      try {
+        S.cfg = { url }; S.clave = clave;
+        await llamar('hola');
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        S.cfg = { url, claveCif: await cifra(clave), pinSalt: b64(salt), pinHash: await hashPin(pin, salt), pinLen: pin.length, huella: null };
+        await BD.set('cfg', S.cfg);
+        S.bloqueado = false;
+        await descarga();
+        if (await huellaDisponible()) setTimeout(() => abreHoja(`<h2>¿Entrar con huella?</h2><div class="sub">Así no tendrás que escribir el PIN cada vez. El PIN seguirá valiendo.</div><button class="btn" data-acc="ponHuella">Activar la huella</button><button class="btn sec" data-acc="cerrarHoja">Ahora no</button>`), 400);
+      } catch (err) { S.cfg = null; S.clave = null; btn.disabled = false; btn.textContent = 'Conectar'; aviso('No conecta: ' + err.message); }
+    };
+  }
+  function vBloqueo() {
+    const n = S.cfg.pinLen || 4;
+    $('#raiz').innerHTML = `<div class="bloqueo"><img src="iconos/icono-192.png" alt=""><div class="tit-app">Prévium</div>
+      <div class="sub">${S.espera ? 'Demasiados intentos. Espera unos segundos.' : 'Escribe tu PIN'}</div>
+      <div class="puntos" aria-hidden="true">${[...Array(n)].map((_, i) => `<i class="${i < S.pin.length ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="teclado">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => `<button data-acc="tecla" data-d="${d}">${d}</button>`).join('')}
+        ${S.cfg.huella ? `<button data-acc="usaHuella" aria-label="Entrar con huella">${ICO.huella}</button>` : '<button class="vacia" disabled aria-hidden="true"></button>'}
+        <button data-acc="tecla" data-d="0">0</button><button data-acc="tecla" data-d="borra" aria-label="Borrar">⌫</button></div></div>`;
+  }
+  async function desbloquea() {
+    S.clave = await descifra(S.cfg.claveCif);
+    S.bloqueado = false; S.pin = ''; S.intentos = 0;
+    $('#raiz').innerHTML = '';
+    pinta(); descarga();
+  }
+  async function pulsaTecla(d) {
+    if (S.espera) return;
+    if (d === 'borra') S.pin = S.pin.slice(0, -1); else if (S.pin.length < (S.cfg.pinLen || 4)) S.pin += d;
+    vBloqueo();
+    if (S.pin.length === (S.cfg.pinLen || 4)) {
+      const ok = (await hashPin(S.pin, deb64(S.cfg.pinSalt))) === S.cfg.pinHash;
+      if (ok) return desbloquea();
+      S.pin = ''; S.intentos++;
+      if (navigator.vibrate) navigator.vibrate(120);
+      if (S.intentos >= 5) { S.espera = true; setTimeout(() => { S.espera = false; S.intentos = 0; vBloqueo(); }, 30000); }
+      vBloqueo(); aviso('PIN incorrecto');
+    }
+  }
+  function bloquea() { S.bloqueado = true; S.clave = null; S.pin = ''; cierraHoja(true); pinta(); vBloqueo(); if (S.cfg.huella) setTimeout(() => accion('usaHuella'), 300); }
+
+  // ---------- Hoja inferior ----------
+  function abreHoja(html) {
+    const h = $('#hoja');
+    const yaAbierta = !h.classList.contains('oculto');
+    h.innerHTML = '<div class="asa" aria-hidden="true"></div>' + html;
+    h.classList.remove('oculto'); $('#velo').classList.remove('oculto');
+    h.scrollTop = 0;
+    document.body.style.overflow = 'hidden';
+    if (!yaAbierta) history.pushState({ hoja: 1, v: S.vista, prof: ((history.state && history.state.prof) || 0) + 1 }, '');
+  }
+  function cierraHoja(sinHistoria) {
+    const h = $('#hoja');
+    if (h.classList.contains('oculto')) return;
+    h.classList.add('oculto'); $('#velo').classList.add('oculto'); h.innerHTML = '';
+    document.body.style.overflow = '';
+    if (!sinHistoria && history.state && history.state.hoja) history.back();
+  }
+
+  function hMovimiento(m) {
+    const tipo = m.tipo;
+    const c = cuenta(m.cuenta);
+    const clave = P.claveConcepto(m.nombre || m.concepto);
+    const r = D.recs.find(x => x.id === m.recurrente);
+    abreHoja(`<h2>${esc(m.nombre)}</h2>
+      <div style="display:flex;justify-content:space-between;align-items:baseline"><span style="font-size:28px;font-weight:700" class="${m.importe > 0 ? 'pos' : ''}">${euros(m.importe, m.importe > 0)}</span><span class="sub">${fechaLarga(m.fecha)}</span></div>
+      <div class="sub">${esc(c ? c.nombre : 'Sin cuenta')}${m.estado === 'provisional' ? ' · <span class="aviso">Provisional</span>' : ''}${r ? ' · Recibo: ' + esc(r.nombre) : ''}<br>${esc([m.concepto, m.detalle].filter(Boolean).join(' · '))}</div>
+      <div class="seg" role="group" aria-label="Tipo">${['gasto', 'ingreso', 'traspaso'].map(t => `<button type="button" class="${tipo === t ? 'on' : ''}" data-acc="tipoMov" data-t="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
+      <input type="hidden" id="mTipo" value="${tipo}">
+      <div class="dos"><label class="campo">Categoría<select id="mCat">${opcionesCat(tipo, m.categoria)}</select></label>
+      <label class="campo">Subcategoría<select id="mSub">${opcionesSub(tipo, m.categoria, m.subcategoria)}</select></label></div>
+      <label class="campo">Nota (para encontrarlo luego)<input id="mNota" value="${esc(m.nota)}" placeholder="Ej.: ruedas delanteras, revisión 60.000 km"></label>
+      ${clave ? `<label class="check"><input type="checkbox" id="mRegla"> Aplicar a todos los parecidos («${esc(clave)}»)</label>` : ''}
+      <button class="btn" data-acc="guardaMov" data-id="${esc(m.id)}">Guardar</button>
+      ${m.categoria === 'Coche' || /itv|taller|ruedas|revis/i.test(m.nota || '') ? `<button class="btn sec" data-acc="nuevoMant" data-mov="${esc(m.id)}">Añadir al historial de un coche</button>` : ''}
+      ${m.estado === 'provisional' ? `<button class="btn peligro" data-acc="borraMov" data-id="${esc(m.id)}">Borrar</button>` : ''}`);
+  }
+
+  function hNuevo(tipo) {
+    const cs = D.cuentas.filter(c => c.clase !== 'ahorro');
+    const cat = tipo === 'gasto' ? 'Alimentación' : 'Ingresos';
+    abreHoja(`<h2>${tipo === 'gasto' ? 'Nuevo gasto' : 'Nuevo ingreso'}</h2>
+      <div class="sub">Queda como provisional. Cuando importes el extracto, Prévium lo une con el movimiento del banco y conserva tu nota.</div>
+      <label class="campo">Importe<input id="nImp" inputmode="decimal" placeholder="0,00" autofocus></label>
+      <label class="campo">Concepto<input id="nNom" placeholder="${tipo === 'gasto' ? 'Ej.: Taller, cambio de ruedas' : 'Ej.: Bizum de la cena'}"></label>
+      <div class="dos"><label class="campo">Fecha<input id="nFecha" type="date" value="${hoy()}"></label>
+      <label class="campo">Cuenta<select id="nCta">${cs.map(c => `<option value="${esc(c.id)}">${esc(c.nombre)}</option>`).join('')}<option value="">Sin cuenta</option></select></label></div>
+      <div class="dos"><label class="campo">Categoría<select id="mCat">${opcionesCat(tipo, cat)}</select></label>
+      <label class="campo">Subcategoría<select id="mSub">${opcionesSub(tipo, cat)}</select></label></div>
+      <input type="hidden" id="mTipo" value="${tipo}">
+      <label class="campo">Nota<input id="mNota"></label>
+      <button class="btn" data-acc="guardaNuevo" data-tipo="${tipo}">Guardar</button>`);
+  }
+
+  function hRecurrente(r, ym) {
+    const nuevo = !r;
+    r = r || { id: '', nombre: '', tipo: 'gasto', categoria: 'Hogar', subcategoria: 'Otros', cuenta: '', frecuencia: 'mensual', meses: [], dia: 1, importe: 0, importesMes: {}, estimado: false, patron: '', avisoDias: 0, vehiculo: '', activo: true, ajustes: {} };
+    const veh = D.config.vehiculos && D.config.vehiculos.length ? D.config.vehiculos : ['Kadjar', 'Focus'];
+    const o = ym ? ocurrencias(ym + '-01', ym + '-31').find(x => x.r.id === r.id) : null;
+    S.edRec = JSON.parse(JSON.stringify(r));
+    abreHoja(`<h2>${nuevo ? 'Nuevo recibo o ingreso fijo' : esc(r.nombre)}</h2>
+      ${o ? `<section class="tarjeta" style="background:#1A1E20;display:flex;flex-direction:column;gap:10px">
+        <div class="t-cab"><h2 style="font-size:15px">${esc(nombreMes(ym))} ${ym.slice(0, 4)}</h2><span class="sub ${o.pago ? 'ok' : o.estimado ? 'aviso' : ''}">${o.pago ? 'Pagado el ' + fechaCorta(o.pago.fecha) : o.estimado ? 'Estimado' : 'Previsto el ' + fechaCorta(o.fecha)}</span></div>
+        ${o.pago ? `<div>${euros(o.pago.importe)}</div>` : `<div class="dos" style="align-items:end"><label class="campo">Importe de este mes<input id="rMesImp" inputmode="decimal" value="${String(o.importe.toFixed(2)).replace('.', ',')}"></label><button class="btn" data-acc="confirmaMes" data-id="${esc(r.id)}" data-ym="${ym}">Confirmar</button></div>`}
+      </section>` : ''}
+      <label class="campo">Nombre<input id="rNom" value="${esc(r.nombre)}" placeholder="Ej.: Seguro del Kadjar"></label>
+      <div class="seg" role="group" aria-label="Tipo">${['gasto', 'ingreso'].map(t => `<button type="button" class="${r.tipo === t ? 'on' : ''}" data-acc="recCampo" data-c="tipo" data-v="${t}">${t === 'gasto' ? 'Gasto' : 'Ingreso'}</button>`).join('')}</div>
+      <div class="dos"><label class="campo">Categoría<select id="mCat">${opcionesCat(r.tipo, r.categoria)}</select></label>
+      <label class="campo">Subcategoría<select id="mSub">${opcionesSub(r.tipo, r.categoria, r.subcategoria)}</select></label></div>
+      <input type="hidden" id="mTipo" value="${r.tipo}">
+      <div class="seg" role="group" aria-label="Frecuencia">${[['mensual', 'Cada mes'], ['meses', 'Meses concretos']].map(([v, t]) => `<button type="button" class="${r.frecuencia === v ? 'on' : ''}" data-acc="recCampo" data-c="frecuencia" data-v="${v}">${t}</button>`).join('')}</div>
+      <div id="rMeses">${pintaMesesRec()}</div>
+      <div class="dos"><label class="campo">Día del mes<input id="rDia" type="number" inputmode="numeric" min="1" max="31" value="${r.dia}"></label>
+      <label class="campo">Importe habitual<input id="rImp" inputmode="decimal" value="${String((r.importe || 0).toFixed(2)).replace('.', ',')}"></label></div>
+      <label class="check"><input type="checkbox" id="rEst" ${r.estimado ? 'checked' : ''}> El importe varía (se muestra como estimado)</label>
+      <div class="dos"><label class="campo">Avisar días antes<input id="rAviso" type="number" inputmode="numeric" min="1" max="28" placeholder="${esc(D.config.avisoDias || 3)}" value="${r.avisoDias || ''}"></label>
+      <label class="campo">Coche<select id="rVeh"><option value="">Ninguno</option>${veh.map(v => `<option ${r.vehiculo === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label></div>
+      <label class="campo">Texto para reconocerlo en el banco<input id="rPat" value="${esc(r.patron)}" placeholder="Ej.: helvetia"></label>
+      <label class="check"><input type="checkbox" id="rAct" ${r.activo ? 'checked' : ''}> Activo</label>
+      <button class="btn" data-acc="guardaRec">Guardar</button>
+      ${nuevo ? '' : `<button class="btn peligro" data-acc="borraRec" data-id="${esc(r.id)}">Borrar</button>`}`);
+  }
+  function pintaMesesRec() {
+    const r = S.edRec;
+    if (r.frecuencia === 'mensual') {
+      const ex = Object.keys(r.importesMes || {});
+      return ex.length ? `<div class="sub">Meses con otro importe (pagas extra, por ejemplo): ${ex.map(m => MES3[m - 1] + ' ' + euros(r.importesMes[m])).join(', ')}</div>` : '';
+    }
+    return `<div class="sub" style="margin-bottom:8px">Toca los meses en que se paga y escribe su importe</div>
+      <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">${MES3.map((t, i) => `<button type="button" class="mini ${r.meses.includes(i + 1) ? 'on' : ''}" data-acc="recMes" data-m="${i + 1}">${t}</button>`).join('')}</div>
+      ${r.meses.length ? `<div class="dos" style="margin-top:10px">${r.meses.slice().sort((a, b) => a - b).map(m => `<label class="campo">${MESES[m - 1]}<input class="rImpMes" data-m="${m}" inputmode="decimal" value="${r.importesMes[m] != null ? String(num(r.importesMes[m]).toFixed(2)).replace('.', ',') : ''}" placeholder="Importe habitual"></label>`).join('')}</div>` : ''}`;
+  }
+
+  function hSugerencias() {
+    const lista = sugerencias();
+    S.sugs = lista;
+    if (!lista.length) return abreHoja('<h2>Sugerencias</h2><div class="vacio">No hay más recibos que sugerir. Puedes añadir otros a mano en Previsión.</div><button class="btn sec" data-acc="cerrarHoja">Cerrar</button>');
+    const desc = p => p.frecuencia === 'mensual' ? 'Cada mes, hacia el día ' + p.dia : 'En ' + p.meses.map(m => MES3[m - 1]).join(', ') + ', hacia el día ' + p.dia;
+    abreHoja(`<h2>Recibos detectados</h2>
+      <div class="sub">Salen de tus movimientos. Acepta los que de verdad se repiten; cambia el nombre para reconocerlos mejor (por ejemplo, «Gasóleo calefacción»).</div>
+      ${lista.map((p, i) => `<section class="tarjeta" style="background:#1A1E20;display:flex;flex-direction:column;gap:10px">
+        <label class="campo">Nombre<input class="sNom" data-i="${i}" value="${esc(p.nombre)}"></label>
+        <div class="sub">${esc(desc(p))} · ${p.veces} cargo(s) · ${p.tipo === 'ingreso' ? 'Ingreso' : esc(p.categoria + ' › ' + p.subcategoria)}<br>
+        ${p.frecuencia === 'mensual' ? (p.estimado ? '≈ ' : '') + euros(p.importe) + ' al mes' + (Object.keys(p.importesMes).length ? ' · extras: ' + Object.keys(p.importesMes).map(m => MES3[m - 1] + ' ' + euros(p.importesMes[m])).join(', ') : '') : Object.keys(p.importesMes).map(m => MES3[m - 1] + ' ' + euros(p.importesMes[m])).join(' · ') + ' · ' + euros(p.anual) + ' al año'}</div>
+        ${p.tipo === 'gasto' ? `<div class="dos"><select class="sCat campo" data-i="${i}" style="height:40px;border-radius:12px;border:1px solid var(--borde);background:var(--tarjeta2);padding:0 10px">${opcionesCat('gasto', p.categoria)}</select>
+          <select class="sSub" data-i="${i}" style="height:40px;border-radius:12px;border:1px solid var(--borde);background:var(--tarjeta2);padding:0 10px">${opcionesSub('gasto', p.categoria, p.subcategoria)}</select></div>` : ''}
+        <div class="fila-btns"><button class="mini on" data-acc="aceptaSug" data-i="${i}">Aceptar</button><button class="mini" data-acc="descartaSug" data-i="${i}">Descartar</button></div>
+      </section>`).join('')}
+      <button class="btn" data-acc="aceptaTodas">Aceptar todas</button>`);
+  }
+
+  function hMantenimiento(m, movId) {
+    const veh = D.config.vehiculos && D.config.vehiculos.length ? D.config.vehiculos : ['Kadjar', 'Focus'];
+    const mov = movId ? D.movs.find(x => x.id === movId) : null;
+    m = m || { id: '', vehiculo: S.coche || veh[0], fecha: mov ? mov.fecha : hoy(), tipo: mov && mov.subcategoria === 'ITV' ? 'ITV' : 'Revisión', km: '', taller: mov ? mov.nombre : '', importe: mov ? Math.abs(mov.importe) : '', nota: mov ? mov.nota : '', proxima: '', movimiento: movId || '' };
+    abreHoja(`<h2>${m.id ? 'Mantenimiento' : 'Añadir mantenimiento'}</h2>
+      <div class="seg" role="group" aria-label="Coche">${veh.map(v => `<button type="button" class="${m.vehiculo === v ? 'on' : ''}" data-acc="mantVeh" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div>
+      <input type="hidden" id="tVeh" value="${esc(m.vehiculo)}">
+      <div class="dos"><label class="campo">Tipo<select id="tTipo">${TIPOS_MANT.map(t => `<option ${t === m.tipo ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="campo">Fecha<input id="tFecha" type="date" value="${esc(m.fecha)}"></label></div>
+      <div class="dos"><label class="campo">Kilómetros<input id="tKm" inputmode="numeric" value="${esc(m.km)}"></label>
+      <label class="campo">Importe<input id="tImp" inputmode="decimal" value="${m.importe === '' ? '' : String(num(m.importe).toFixed(2)).replace('.', ',')}"></label></div>
+      <label class="campo">Taller<input id="tTaller" value="${esc(m.taller)}"></label>
+      <label class="campo">Nota<input id="tNota" value="${esc(m.nota)}" placeholder="Ej.: 4 ruedas Michelin, cambio de aceite"></label>
+      <label class="campo">Próxima vez (opcional)<input id="tProx" type="date" value="${esc(m.proxima)}"></label>
+      <div class="fila-btns"><button type="button" class="mini" data-acc="proxima" data-a="1">+1 año</button><button type="button" class="mini" data-acc="proxima" data-a="2">+2 años</button><button type="button" class="mini" data-acc="proxima" data-a="4">+4 años</button></div>
+      <input type="hidden" id="tMov" value="${esc(m.movimiento)}">
+      <button class="btn" data-acc="guardaMant" data-id="${esc(m.id)}">Guardar</button>
+      ${m.id ? `<button class="btn peligro" data-acc="borraMant" data-id="${esc(m.id)}">Borrar</button>` : ''}`);
+  }
+
+  function hDesglose() {
+    const p = previstoFinMes();
+    const linea = (t, v, cl) => `<div class="fila"><span class="cuerpo"><span class="tit envuelve">${t}</span></span><span class="imp ${cl || ''}">${v}</span></div>`;
+    abreHoja(`<h2>Previsto a fin de mes</h2>
+      <section class="tarjeta lista" style="background:#1A1E20">
+        ${linea('Saldo de tus cuentas' + (p.desde ? ' <span class="sub">(datos hasta el ' + fechaCorta(p.desde) + ')</span>' : ''), euros(p.saldo))}
+        ${linea('Ingresos fijos que faltan', euros(p.ingresos, true), 'pos')}
+        ${linea('Recibos que faltan', euros(-p.recibos, true))}
+        ${linea('Gasto del día a día estimado <span class="sub">(' + euros(p.diario) + ' al día × ' + p.dias + ' días)</span>', euros(-p.estimadoVar, true))}
+        ${linea('<b>Previsto</b>', '<b>' + euros(p.total) + '</b>')}
+      </section>
+      ${p.falta.length ? `<div class="banda">Sin el saldo de ${p.falta.map(c => esc(c.nombre)).join(' y ')}, la cifra no es completa.</div>` : ''}
+      <div class="sub">El gasto del día a día es la media de los últimos 90 días sin contar recibos ni traspasos.</div>
+      ${p.pend.length ? `<section class="tarjeta lista" style="background:#1A1E20"><div class="t-cab"><h2 style="font-size:15px">Lo que falta este mes</h2></div>${p.pend.map(filaOcu).join('')}</section>` : ''}
+      <button class="btn sec" data-acc="cerrarHoja">Cerrar</button>`);
+  }
+
+  function hCuenta(c) {
+    const nueva = !c;
+    c = c || { id: '', nombre: '', clase: 'ahorro', saldoBase: null, fechaBase: '' };
+    const s = c.id ? saldoCuenta(c) : null;
+    abreHoja(`<h2>${nueva ? 'Nueva cuenta' : esc(c.nombre)}</h2>
+      <label class="campo">Nombre<input id="cNom" value="${esc(c.nombre)}" placeholder="Ej.: Cuenta Naranja"></label>
+      <label class="campo">Tipo<select id="cClase"><option value="corriente" ${c.clase !== 'ahorro' ? 'selected' : ''}>Corriente (cuenta en el saldo de hoy)</option><option value="ahorro" ${c.clase === 'ahorro' ? 'selected' : ''}>Ahorro (aparte, en la hucha)</option></select></label>
+      <label class="campo">Saldo actual, tal como lo ves hoy en el banco<input id="cSaldo" inputmode="decimal" value="${s != null ? String(s.toFixed(2)).replace('.', ',') : ''}" placeholder="0,00"></label>
+      <div class="sub">Desde hoy, Prévium suma y resta lo que importes con fecha posterior.</div>
+      <button class="btn" data-acc="guardaCuenta" data-id="${esc(c.id)}">Guardar</button>`);
+  }
+
+  // ---------- Importación ----------
+  let cargaXLSX;
+  function lectorExcel() {
+    return cargaXLSX || (cargaXLSX = new Promise((ok, mal) => {
+      if (window.XLSX) return ok(window.XLSX);
+      const s = document.createElement('script'); s.src = 'vendor/xlsx.full.min.js';
+      s.onload = () => ok(window.XLSX); s.onerror = () => { cargaXLSX = null; mal(new Error('No se pudo cargar el lector de Excel')); };
+      document.head.appendChild(s);
+    }));
+  }
+  function hImportar() {
+    abreHoja(`<h2>Importar extractos</h2>
+      <div class="sub">Sube los Excel tal como los descargas de BBVA e ING (puedes elegir varios a la vez). Lo que ya estaba no se duplica, y el número de tarjeta no se guarda nunca.</div>
+      <label class="btn" style="cursor:pointer">${ICO.importar} Elegir archivos<input id="fArch" type="file" accept=".xls,.xlsx,.csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple class="sr"></label>
+      <div id="impRes"></div>`);
+    $('#fArch').onchange = async e => {
+      const files = [...e.target.files];
+      if (!files.length) return;
+      $('#impRes').innerHTML = '<div class="vacio">Leyendo…</div>';
+      try {
+        const X = await lectorExcel();
+        const lecturas = [];
+        for (const f of files) {
+          const wb = X.read(new Uint8Array(await f.arrayBuffer()), { type: 'array', cellDates: false });
+          const filas = X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
+          try { lecturas.push(Object.assign(P.leeExtracto(filas), { archivo: f.name })); }
+          catch (err) { lecturas.push({ archivo: f.name, error: err.message }); }
+        }
+        preparaImportacion(lecturas);
+      } catch (err) { $('#impRes').innerHTML = `<div class="banda">${esc(err.message)}</div>`; }
+    };
+  }
+  function preparaImportacion(lecturas) {
+    const ids = new Set(D.movs.map(m => m.id));
+    const provisionales = D.movs.filter(m => m.estado === 'provisional');
+    const usados = new Set();
+    const plan = { nuevos: [], unidos: [], cuentasNuevas: [], saldos: {}, titulares: [] };
+    lecturas.filter(l => !l.error).forEach(l => {
+      if (l.titular && !(D.config.titulares || []).includes(l.titular)) plan.titulares.push(l.titular);
+      if (!cuenta(l.cuentaId) && !plan.cuentasNuevas.some(c => c.id === l.cuentaId)) plan.cuentasNuevas.push({ id: l.cuentaId, nombre: l.cuentaNombre, clase: 'corriente', saldoBase: null, fechaBase: '', orden: D.cuentas.length + plan.cuentasNuevas.length });
+      // Saldo del extracto (BBVA lo trae): el del movimiento más reciente, primera fila de ese día.
+      const conSaldo = l.movs.filter(m => m.saldo != null);
+      if (conSaldo.length) {
+        const max = conSaldo.reduce((u, m) => m.fecha > u ? m.fecha : u, '');
+        const ref = conSaldo.find(m => m.fecha === max);
+        const c = cuenta(l.cuentaId);
+        if (!c || !c.fechaBase || max >= c.fechaBase) plan.saldos[l.cuentaId] = { saldoBase: ref.saldo, fechaBase: max };
+      }
+      l.nuevos = 0; l.repetidos = 0;
+      l.movs.forEach(m => {
+        if (ids.has(m.huella)) { l.repetidos++; return; }
+        ids.add(m.huella); l.nuevos++;
+        const nm = { id: m.huella, cuenta: m.cuenta, fecha: m.fecha, nombre: m.nombre, concepto: m.concepto, detalle: m.detalle, importe: m.importe, tipo: '', categoria: '', subcategoria: '', nota: '', estado: 'importado', recurrente: '', creado: hoy(), bancoCat: m.bancoCat, extra: m.extra };
+        Object.assign(nm, categoriza(nm, l.titular));
+        delete nm.regla;
+        // ¿Lo habías apuntado a mano? Mismo importe y como mucho 4 días de diferencia.
+        const p = provisionales.find(x => !usados.has(x.id) && Math.abs(x.importe - nm.importe) < 0.005 && Math.abs(difDias(x.fecha, nm.fecha)) <= 4 && (!x.cuenta || x.cuenta === nm.cuenta));
+        if (p) { usados.add(p.id); plan.unidos.push(p.id); Object.assign(nm, { tipo: p.tipo, categoria: p.categoria, subcategoria: p.subcategoria, nota: p.nota }); }
+        delete nm.bancoCat; delete nm.extra;
+        plan.nuevos.push(nm);
+      });
+    });
+    S.plan = plan;
+    const falta = plan.cuentasNuevas.concat(D.cuentas).filter(c => c.saldoBase == null && !plan.saldos[c.id] && c.clase !== 'ahorro');
+    const rango = l => { const f = l.movs.map(m => m.fecha).sort(); return fechaCorta(f[0]) + ' ' + f[0].slice(0, 4) + ' – ' + fechaCorta(f[f.length - 1]) + ' ' + f[f.length - 1].slice(0, 4); };
+    $('#impRes').innerHTML = `<section class="tarjeta lista" style="background:#1A1E20">
+      ${lecturas.map(l => l.error ? `<div class="fila"><span class="cuerpo"><span class="tit">${esc(l.archivo)}</span><span class="sub aviso" style="display:block">${esc(l.error)}</span></span></div>`
+        : `<div class="fila"><span class="cuerpo"><span class="tit">${esc(l.cuentaNombre)}</span><span class="sub" style="display:block">${rango(l)} · ${l.repetidos} ya estaban</span></span><span class="imp pos">${l.nuevos} nuevos</span></div>`).join('')}
+      </section>
+      ${plan.unidos.length ? `<div class="sub ok">${plan.unidos.length} apunte(s) tuyos se unen con su movimiento del banco.</div>` : ''}
+      ${falta.map(c => `<label class="campo">Saldo actual de ${esc(c.nombre)} (este banco no lo trae en el archivo)<input class="impSaldo" data-id="${esc(c.id)}" inputmode="decimal" placeholder="Opcional: ponlo ahora o luego en Ajustes"></label>`).join('')}
+      ${plan.nuevos.length ? `<button class="btn" data-acc="guardaImport">Guardar ${plan.nuevos.length} movimientos</button>` : '<div class="vacio">No hay nada nuevo que guardar.</div>'}`;
+  }
+  async function guardaImportacion() {
+    const plan = S.plan; if (!plan) return;
+    const btn = document.querySelector('[data-acc="guardaImport"]'); if (btn) { btn.disabled = true; btn.textContent = 'Guardando…'; }
+    plan.cuentasNuevas.forEach(c => D.cuentas.push(c));
+    Object.keys(plan.saldos).forEach(id => Object.assign(cuenta(id), plan.saldos[id]));
+    document.querySelectorAll('.impSaldo').forEach(i => { if (i.value.trim()) Object.assign(cuenta(i.dataset.id), { saldoBase: num(i.value), fechaBase: hoy() }); });
+    if (plan.titulares.length) guardaConfig('titulares', (D.config.titulares || []).concat(plan.titulares));
+    D.movs = D.movs.filter(m => !plan.unidos.includes(m.id)).concat(plan.nuevos);
+    enlazaRecurrentes(plan.nuevos);
+    encolaBorrar('Movimientos', plan.unidos);
+    encola('Movimientos', plan.nuevos);
+    encola('Cuentas', D.cuentas);
+    S.plan = null;
+    await persiste();
+    cierraHoja();
+    pinta();
+    aviso(plan.nuevos.length + ' movimientos importados');
+    await guarda();
+    if (sugerencias().length) setTimeout(hSugerencias, 350);
+  }
+
+  // ---------- Acciones ----------
+  function leeCatSub() { return { tipo: $('#mTipo').value, categoria: $('#mCat').value, subcategoria: $('#mSub').value }; }
+  function recogeRec() {
+    const r = S.edRec;
+    r.nombre = $('#rNom').value.trim(); Object.assign(r, leeCatSub());
+    r.dia = Math.min(31, Math.max(1, parseInt($('#rDia').value) || 1));
+    r.importe = num($('#rImp').value); r.estimado = $('#rEst').checked;
+    r.avisoDias = parseInt($('#rAviso').value) || 0; r.vehiculo = $('#rVeh').value; r.patron = $('#rPat').value.trim(); r.activo = $('#rAct').checked;
+    document.querySelectorAll('.rImpMes').forEach(i => { if (i.value.trim()) r.importesMes[i.dataset.m] = num(i.value); else delete r.importesMes[i.dataset.m]; });
+    return r;
+  }
+  const filaRec = r => Object.assign({}, r, { meses: JSON.stringify(r.meses || []), importesMes: JSON.stringify(r.importesMes || {}), ajustes: JSON.stringify(r.ajustes || {}), estimado: String(!!r.estimado), activo: String(!!r.activo) });
+
+  // Pestañas: se sustituyen entre sí; Buscar, Ajustes y Recibos se apilan. El botón «atrás» siempre deshace.
+  const PESTANAS = ['inicio', 'prevision', 'estadisticas', 'coches'];
+  function navega(v) {
+    const st = history.state || { prof: 0 };
+    const prof = st.prof || 0;
+    if (v === 'inicio') { if (prof > 0) history.go(-prof); else { S.vista = 'inicio'; pinta(); } return; }
+    if (PESTANAS.includes(v) && PESTANAS.includes(S.vista) && prof > 0) history.replaceState({ v, prof }, '');
+    else history.pushState({ v, prof: prof + 1 }, '');
+    S.vista = v; pinta();
+  }
+  const ACC = {
+    ir(el) {
+      const v = el.dataset.v;
+      if (v === S.vista) { window.scrollTo(0, 0); return; }
+      if (el.dataset.foco) S.enfocaBusca = true;
+      navega(v);
+    },
+    atras() { history.back(); },
+    cerrarHoja() { cierraHoja(); },
+    reintentar() { descarga(); },
+    desglose: hDesglose,
+    nuevo(el) { hNuevo(el.dataset.tipo); },
+    importar: hImportar,
+    guardaImport: guardaImportacion,
+    sugerencias: hSugerencias,
+    instalar() { if (S.instalable) { S.instalable.prompt(); S.instalable = null; } },
+    noInstalar() { D.config._sinInstalar = true; persiste(); pinta(); },
+    sinCategoria() { S.busca = { q: '', tipo: '', cat: '', periodo: 'todo', sinCat: true }; navega('buscar'); },
+    quitaFiltroExtra() { delete S.busca.ym; delete S.busca.sinCat; pinta(); },
+    verMov(el) { const m = D.movs.find(x => x.id === el.dataset.id); if (m) hMovimiento(m); },
+    tipoMov(el) {
+      const t = el.dataset.t; $('#mTipo').value = t;
+      el.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === el));
+      $('#mCat').innerHTML = opcionesCat(t); $('#mSub').innerHTML = opcionesSub(t, $('#mCat').value);
+    },
+    async guardaMov(el) {
+      const m = D.movs.find(x => x.id === el.dataset.id); if (!m) return;
+      Object.assign(m, leeCatSub(), { nota: $('#mNota').value.trim() });
+      const cambiados = [m];
+      const regla = $('#mRegla') && $('#mRegla').checked;
+      if (regla) {
+        const patron = P.claveConcepto(m.nombre || m.concepto);
+        D.reglas = D.reglas.filter(r => r.patron !== patron).concat([{ patron, tipo: m.tipo, categoria: m.categoria, subcategoria: m.subcategoria }]);
+        encola('Reglas', [{ patron, tipo: m.tipo, categoria: m.categoria, subcategoria: m.subcategoria }]);
+        D.movs.forEach(x => { if (x !== m && P.claveConcepto(x.nombre || x.concepto) === patron && (x.categoria !== m.categoria || x.subcategoria !== m.subcategoria || x.tipo !== m.tipo)) { Object.assign(x, { tipo: m.tipo, categoria: m.categoria, subcategoria: m.subcategoria }); cambiados.push(x); } });
+      }
+      encola('Movimientos', cambiados);
+      cierraHoja(); pinta(); aviso(cambiados.length > 1 ? 'Guardado en ' + cambiados.length + ' movimientos' : 'Guardado');
+      guarda();
+    },
+    async borraMov(el) { D.movs = D.movs.filter(m => m.id !== el.dataset.id); encolaBorrar('Movimientos', [el.dataset.id]); cierraHoja(); pinta(); guarda(); },
+    async guardaNuevo(el) {
+      const imp = Math.abs(num($('#nImp').value));
+      if (!imp) return aviso('Escribe el importe');
+      const tipo = el.dataset.tipo, nom = $('#nNom').value.trim() || (tipo === 'gasto' ? 'Gasto' : 'Ingreso');
+      const m = Object.assign({ id: 'p-' + uid(), cuenta: $('#nCta').value, fecha: $('#nFecha').value || hoy(), nombre: nom, concepto: nom, detalle: '', importe: tipo === 'gasto' ? -imp : imp, nota: $('#mNota').value.trim(), estado: 'provisional', recurrente: '', creado: hoy() }, leeCatSub());
+      D.movs.push(m); encola('Movimientos', [m]); cierraHoja(); pinta(); aviso('Apuntado'); guarda();
+    },
+    rango(el) { S.rango = +el.dataset.v; pinta(); },
+    verRec(el) { const r = D.recs.find(x => x.id === el.dataset.id); if (r) hRecurrente(r, el.dataset.ym); },
+    nuevoRec() { hRecurrente(null); },
+    recCampo(el) {
+      const c = el.dataset.c, v = el.dataset.v;
+      el.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === el));
+      if (c === 'tipo') { S.edRec.tipo = v; $('#mTipo').value = v; $('#mCat').innerHTML = opcionesCat(v); $('#mSub').innerHTML = opcionesSub(v, $('#mCat').value); }
+      if (c === 'frecuencia') { recogeRec(); S.edRec.frecuencia = v; $('#rMeses').innerHTML = pintaMesesRec(); }
+    },
+    recMes(el) { recogeRec(); const m = +el.dataset.m, r = S.edRec; r.meses = r.meses.includes(m) ? r.meses.filter(x => x !== m) : r.meses.concat([m]); $('#rMeses').innerHTML = pintaMesesRec(); },
+    async guardaRec() {
+      const r = recogeRec();
+      if (!r.nombre) return aviso('Ponle un nombre');
+      if (r.frecuencia === 'meses' && !r.meses.length) return aviso('Elige al menos un mes');
+      if (!r.id) { r.id = 'r-' + uid(); D.recs.push(r); } else D.recs[D.recs.findIndex(x => x.id === r.id)] = r;
+      encola('Recurrentes', [filaRec(r)]);
+      encola('Movimientos', enlazaRecurrentes(D.movs));
+      cierraHoja(); pinta(); aviso('Guardado'); guarda();
+    },
+    async borraRec(el) {
+      const id = el.dataset.id;
+      D.recs = D.recs.filter(r => r.id !== id);
+      const sueltos = D.movs.filter(m => m.recurrente === id); sueltos.forEach(m => { m.recurrente = ''; });
+      encolaBorrar('Recurrentes', [id]); encola('Movimientos', sueltos);
+      cierraHoja(); pinta(); guarda();
+    },
+    async confirmaMes(el) {
+      const r = D.recs.find(x => x.id === el.dataset.id); if (!r) return;
+      r.ajustes = r.ajustes || {}; r.ajustes[el.dataset.ym] = num($('#rMesImp').value);
+      encola('Recurrentes', [filaRec(r)]); cierraHoja(); pinta(); aviso('Importe confirmado'); guarda();
+    },
+    async aceptaSug(el, todas) {
+      const i = +el.dataset.i, p = S.sugs[i]; if (!p || p._hecha) return;
+      const nom = document.querySelector('.sNom[data-i="' + i + '"]'), cat = document.querySelector('.sCat[data-i="' + i + '"]'), sub = document.querySelector('.sSub[data-i="' + i + '"]');
+      const r = { id: 'r-' + uid(), nombre: (nom && nom.value.trim()) || p.nombre, tipo: p.tipo, categoria: cat ? cat.value : p.categoria, subcategoria: sub ? sub.value : p.subcategoria, cuenta: p.cuenta,
+        frecuencia: p.frecuencia, meses: p.meses, dia: p.dia, importe: p.importe, importesMes: p.importesMes, estimado: p.estimado, patron: p.patron, avisoDias: 0, vehiculo: '', activo: true, ajustes: {} };
+      D.recs.push(r); p._hecha = true;
+      encola('Recurrentes', [filaRec(r)]);
+      // Lo que ya está en el banco queda unido al recibo, con la categoría elegida.
+      const unidos = D.movs.filter(m => !m.recurrente && m.tipo !== 'traspaso' && P.coincideRecurrente(m, r));
+      unidos.forEach(m => { m.recurrente = r.id; if (r.tipo === 'gasto') { m.categoria = r.categoria; m.subcategoria = r.subcategoria; } });
+      encola('Movimientos', unidos);
+      if (r.tipo === 'gasto' && (cat && cat.value !== p.categoria || sub && sub.value !== p.subcategoria)) {
+        D.reglas = D.reglas.filter(x => x.patron !== r.patron).concat([{ patron: r.patron, tipo: 'gasto', categoria: r.categoria, subcategoria: r.subcategoria }]);
+        encola('Reglas', [{ patron: r.patron, tipo: 'gasto', categoria: r.categoria, subcategoria: r.subcategoria }]);
+      }
+      if (!todas) { el.closest('section').remove(); aviso('Añadido a tus recibos'); guarda(); pinta(); if (!document.querySelector('[data-acc="aceptaSug"]')) cierraHoja(); }
+    },
+    async descartaSug(el) {
+      const p = S.sugs[+el.dataset.i]; if (!p) return;
+      guardaConfig('descartados', (D.config.descartados || []).concat([p.patron]));
+      el.closest('section').remove(); guarda(); pinta();
+      if (!document.querySelector('[data-acc="aceptaSug"]')) cierraHoja();
+    },
+    async aceptaTodas() {
+      document.querySelectorAll('[data-acc="aceptaSug"]').forEach(b => ACC.aceptaSug(b, true));
+      cierraHoja(); pinta(); aviso('Recibos añadidos'); guarda();
+    },
+    mesEst(el) {
+      if (el.dataset.ym) S.mesEst = el.dataset.ym;
+      else S.mesEst = ymSuma(S.mesVisto, +el.dataset.d);
+      pinta();
+    },
+    verCat(el) { S.busca = { q: '', tipo: 'gasto', cat: el.dataset.c, periodo: 'todo', ym: el.dataset.ym }; navega('buscar'); },
+    filtro(el) { S.busca[el.dataset.campo] = el.dataset.v; pinta(); },
+    coche(el) { S.coche = el.dataset.v; pinta(); },
+    verMant(el) { const m = D.mant.find(x => x.id === el.dataset.id); if (m) hMantenimiento(m); },
+    nuevoMant(el) { hMantenimiento(null, el.dataset.mov); },
+    mantVeh(el) { $('#tVeh').value = el.dataset.v; el.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === el)); },
+    proxima(el) { const f = $('#tFecha').value || hoy(); const d = fechaD(f); d.setFullYear(d.getFullYear() + +el.dataset.a); $('#tProx').value = iso(d); },
+    async guardaMant(el) {
+      const m = { id: el.dataset.id || 'c-' + uid(), vehiculo: $('#tVeh').value, fecha: $('#tFecha').value || hoy(), tipo: $('#tTipo').value, km: $('#tKm').value.replace(/\D/g, ''), taller: $('#tTaller').value.trim(),
+        importe: $('#tImp').value.trim() ? num($('#tImp').value) : '', nota: $('#tNota').value.trim(), proxima: $('#tProx').value, movimiento: $('#tMov').value };
+      const i = D.mant.findIndex(x => x.id === m.id); if (i >= 0) D.mant[i] = m; else D.mant.push(m);
+      S.coche = m.vehiculo;
+      encola('Mantenimiento', [m]);
+      if (m.movimiento) { const mv = D.movs.find(x => x.id === m.movimiento); if (mv && !mv.nota) { mv.nota = m.tipo + (m.nota ? ': ' + m.nota : '') + ' · ' + m.vehiculo; encola('Movimientos', [mv]); } }
+      cierraHoja(); pinta(); aviso('Guardado en el historial'); guarda();
+    },
+    async borraMant(el) { D.mant = D.mant.filter(m => m.id !== el.dataset.id); encolaBorrar('Mantenimiento', [el.dataset.id]); cierraHoja(); pinta(); guarda(); },
+    verCuenta(el) { hCuenta(cuenta(el.dataset.id)); },
+    nuevaCuenta() { hCuenta(null); },
+    async guardaCuenta(el) {
+      let c = cuenta(el.dataset.id);
+      if (!c) { c = { id: 'cta-' + uid(), nombre: '', clase: 'ahorro', saldoBase: null, fechaBase: '', orden: D.cuentas.length }; D.cuentas.push(c); }
+      c.nombre = $('#cNom').value.trim() || c.nombre || 'Cuenta'; c.clase = $('#cClase').value;
+      if ($('#cSaldo').value.trim()) { c.saldoBase = num($('#cSaldo').value); c.fechaBase = hoy(); }
+      encola('Cuentas', [c]); cierraHoja(); pinta(); aviso('Cuenta guardada'); guarda();
+    },
+    guardaAvisos() {
+      guardaConfig('avisoDias', Math.min(28, Math.max(1, parseInt($('#avisoDias').value) || 3)));
+      guardaConfig('avisoImportar', $('#avisoImportar').checked);
+      aviso('Guardado'); guarda();
+    },
+    async calendarioYa() { aviso('Actualizando el calendario…'); try { await vaciaCola(); } catch (e) {} sincronizaCalendario(true); },
+    guardaVehiculos() {
+      const v = $('#vehiculos').value.split(',').map(s => s.trim()).filter(Boolean);
+      if (!v.length) return aviso('Escribe al menos un coche');
+      guardaConfig('vehiculos', v); aviso('Guardado'); guarda(); pinta();
+    },
+    borraRegla(el) { D.reglas = D.reglas.filter(r => r.patron !== el.dataset.p); encolaBorrar('Reglas', [el.dataset.p]); pinta(); guarda(); },
+    async recargar() { aviso('Recargando…'); await descarga(); aviso(S.sinConexion ? 'Sin conexión' : 'Datos al día'); },
+    copia() {
+      const blob = new Blob([JSON.stringify(D, null, 1)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'previum-copia-' + hoy() + '.json'; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    },
+    conexion() { abreHoja(`<h2>Conexión</h2><label class="campo">URL de la aplicación web<input id="xUrl" value="${esc(S.cfg.url)}"></label><label class="campo">Clave nueva (déjala vacía para no cambiarla)<input id="xClave" autocomplete="off" autocapitalize="off" spellcheck="false"></label><button class="btn" data-acc="guardaConexion">Probar y guardar</button>`); },
+    async guardaConexion() {
+      const url = $('#xUrl').value.trim(), nueva = $('#xClave').value.trim();
+      const antes = { url: S.cfg.url, clave: S.clave };
+      S.cfg.url = url; if (nueva) S.clave = nueva;
+      try { await llamar('hola'); if (nueva) S.cfg.claveCif = await cifra(nueva); await BD.set('cfg', S.cfg); cierraHoja(); aviso('Conexión guardada'); descarga(); }
+      catch (e) { S.cfg.url = antes.url; S.clave = antes.clave; aviso('No conecta: ' + e.message); }
+    },
+    cambiaPin() { abreHoja(`<h2>Cambiar el PIN</h2><label class="campo">PIN nuevo (4 a 6 cifras)<input id="p1" type="password" inputmode="numeric"></label><label class="campo">Repítelo<input id="p2" type="password" inputmode="numeric"></label><button class="btn" data-acc="guardaPin">Guardar</button>`); },
+    async guardaPin() {
+      const a = $('#p1').value, b = $('#p2').value;
+      if (!/^\d{4,6}$/.test(a)) return aviso('El PIN debe tener de 4 a 6 cifras');
+      if (a !== b) return aviso('Los PIN no coinciden');
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      Object.assign(S.cfg, { pinSalt: b64(salt), pinHash: await hashPin(a, salt), pinLen: a.length });
+      await BD.set('cfg', S.cfg); cierraHoja(); aviso('PIN cambiado');
+    },
+    async ponHuella() {
+      try { S.cfg.huella = await registraHuella(); await BD.set('cfg', S.cfg); cierraHoja(); pinta(); aviso('Huella activada'); }
+      catch (e) { aviso('No se pudo activar la huella'); }
+    },
+    async quitaHuella() { S.cfg.huella = null; await BD.set('cfg', S.cfg); pinta(); aviso('Huella desactivada'); },
+    async usaHuella() { try { await compruebaHuella(S.cfg.huella); await desbloquea(); } catch (e) { /* el PIN sigue disponible */ } },
+    tecla(el) { pulsaTecla(el.dataset.d); },
+    bloquear() { bloquea(); }
+  };
+  function accion(nombre, el, ev) { const f = ACC[nombre]; if (f) f(el || document.body, ev); }
+
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-acc]');
+    if (!el) return;
+    if (el.tagName === 'A') e.preventDefault();
+    accion(el.dataset.acc, el, e);
+  });
+  document.addEventListener('change', e => {
+    if (e.target.id === 'mCat') $('#mSub').innerHTML = opcionesSub($('#mTipo').value, e.target.value);
+    if (e.target.classList.contains('sCat')) { const s = document.querySelector('.sSub[data-i="' + e.target.dataset.i + '"]'); s.innerHTML = opcionesSub('gasto', e.target.value); }
+  });
+  let tBusca;
+  document.addEventListener('input', e => {
+    if (e.target.id !== 'q') return;
+    S.busca.q = e.target.value;
+    clearTimeout(tBusca);
+    tBusca = setTimeout(() => { const pos = e.target.selectionStart; pinta(); const i = $('#q'); if (i) { i.focus(); try { i.setSelectionRange(pos, pos); } catch (x) {} } }, 180);
+  });
+
+  // Botón «atrás» del móvil: primero cierra la hoja; después vuelve a Inicio.
+  window.addEventListener('popstate', e => {
+    const h = $('#hoja');
+    if (!h.classList.contains('oculto')) { cierraHoja(true); return; }
+    if (S.bloqueado) return;
+    S.vista = (e.state && e.state.v) || 'inicio';
+    pinta();
+  });
+
+  // Se bloquea si pasa más de 3 minutos en segundo plano.
+  let oculta = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) oculta = Date.now();
+    else if (S.cfg && !S.bloqueado && oculta && Date.now() - oculta > 180000) bloquea();
+    else if (S.cfg && !S.bloqueado && oculta && Date.now() - oculta > 30000) descarga();
+  });
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.instalable = e; if (!S.bloqueado) pinta(); });
+  window.addEventListener('online', () => { if (!S.bloqueado && cola.length) guarda(); });
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    let recargada = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!recargada && !S.plan) { recargada = true; location.reload(); } });
+  }
+
+  // ---------- Arranque ----------
+  (async () => {
+    S.cfg = await BD.get('cfg') || null;
+    D = Object.assign(D, await BD.get('datos') || {});
+    cola = await BD.get('cola') || [];
+    history.replaceState({ v: 'inicio', prof: 0 }, '');
+    if (!S.cfg || !S.cfg.claveCif) return vBienvenida();
+    vBloqueo();
+    if (S.cfg.huella) accion('usaHuella');
+  })();
+})();
