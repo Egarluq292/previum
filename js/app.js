@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.2.1';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -328,13 +328,16 @@
   }
   // Sustituye el desplegable por un campo para escribir el nombre nuevo.
   function pideNombre(select, que) {
+    document.querySelectorAll('.nuevoNombre').forEach(x => x.remove());
     const caja = document.createElement('div');
-    caja.className = 'nuevoNombre'; caja.style.cssText = 'display:flex;gap:8px;margin-top:6px';
-    caja.innerHTML = `<input placeholder="${que === 'cat' ? 'Nombre de la categoría' : 'Nombre de la subcategoría'}" style="flex:1;min-width:0;height:42px;border-radius:12px;border:1px solid var(--borde);background:var(--tarjeta2);padding:0 12px;font-size:16px">
-      <button type="button" class="mini on" data-acc="confirmaNombre" data-que="${que}">Añadir</button><button type="button" class="mini" data-acc="cancelaNombre">✕</button>`;
-    select.dataset.previo = select.dataset.previo || '';
-    select.style.display = 'none';
-    select.parentNode.appendChild(caja);
+    caja.className = 'nuevoNombre';
+    caja.style.cssText = 'display:flex;flex-direction:column;gap:8px;width:100%;background:#1A1E20;border-radius:16px;padding:12px';
+    caja.innerHTML = `<label class="campo">${que === 'cat' ? 'Nueva categoría' : 'Nueva subcategoría'}<input autocomplete="off" autocapitalize="sentences" placeholder="${que === 'cat' ? 'Ej.: Estética' : 'Ej.: Peluquería'}"></label>
+      <div class="fila-btns"><button type="button" class="mini on" data-acc="confirmaNombre" data-que="${que}" style="flex:1;height:40px">Añadir</button><button type="button" class="mini" data-acc="cancelaNombre" style="height:40px">Cancelar</button></div>`;
+    // A lo ancho, debajo de las dos columnas: así el nombre se lee entero.
+    const fila = select.closest('.dos') || select.parentNode;
+    fila.insertAdjacentElement('afterend', caja);
+    select.value = select.dataset.previo && [...select.options].some(o => o.value === select.dataset.previo) ? select.dataset.previo : select.options[0].value;
     caja.querySelector('input').focus();
   }
 
@@ -1065,12 +1068,11 @@
         anadeCategoria(n.tipo, cat, nom);
         parSub.innerHTML = opcionesSub(n.tipo, cat, nom);
       }
-      sel.style.display = ''; caja.remove(); S.nuevo = null;
+      caja.remove(); S.nuevo = null;
       aviso('Añadida'); guarda();
     },
     cancelaNombre(el) {
       const n = S.nuevo; const caja = el.closest('.nuevoNombre');
-      if (n) { n.sel.style.display = ''; n.sel.value = n.sel.dataset.previo || n.sel.options[0].value; }
       caja.remove(); S.nuevo = null;
     },
     quitaCategoria(el) {

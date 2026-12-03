@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.2.1 · 3 de diciembre de 2026
+- Al crear una categoría o subcategoría, el campo ocupa todo el ancho y el nombre se lee entero.
+
 ## 1.2.0 · 3 de diciembre de 2026
 - Categorías y subcategorías propias: se crean desde cualquier desplegable («+ Nueva…») o en Ajustes › Categorías, y se guardan en tu hoja.
 
