@@ -281,9 +281,11 @@
   }
 
   // filas: matriz de celdas (primera hoja). mapa: columnas elegidas a mano (opcional).
-  function leeExtracto(filas, mapa) {
+  // cuenta: {id, nombre} cuando el usuario indica a qué cuenta pertenece el archivo (p. ej., una segunda cuenta del mismo banco).
+  function leeExtracto(filas, mapa, cuenta) {
     const r = (!mapa && (leeBBVA(filas) || leeING(filas))) || leeGenerico(filas, mapa);
     if (!r) throw new Error('No encuentro las columnas de fecha e importe. Elige las columnas a mano.');
+    if (cuenta && cuenta.id) { r.cuentaId = cuenta.id; r.cuentaNombre = cuenta.nombre || r.cuentaNombre; }
     if (!r.movs.length && !r.generico) throw new Error('El archivo no tiene movimientos.');
     // Huella estable de cada movimiento (con número de orden para repetidos idénticos del mismo día).
     const vistos = {};

@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.1.1';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -868,19 +868,27 @@
     return X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
   }
   // Usa las columnas que el usuario eligió para este formato, si ya lo hizo antes.
-  function leeConFormato(filas, archivo, mapaManual) {
+  function leeConFormato(filas, archivo, mapaManual, cuentaManual) {
     let r;
     try {
       const det = P.columnas(filas);
       const firmaCab = P.hash(det.cabecera.map(c => P.normaliza(c)).join('|') + '|' + det.cabecera.length);
       const guardado = (D.config.formatos || {})[firmaCab];
-      r = P.leeExtracto(filas, mapaManual || (guardado && guardado.mapa) || undefined);
-      if (guardado && guardado.cuenta && r.generico) { r.cuentaId = guardado.cuenta; r.movs.forEach(m => { m.cuenta = guardado.cuenta; }); }
+      const mapa = mapaManual || (guardado && guardado.mapa) || undefined;
+      const c = cuentaManual || (guardado && guardado.cuenta && mapa ? cuenta(guardado.cuenta) : null);
+      r = P.leeExtracto(filas, mapa, c ? { id: c.id, nombre: c.nombre } : null);
     } catch (err) {
       const det = P.columnas(filas);
       r = { error: err.message, generico: true, mapa: det.mapa, cabecera: det.cabecera, movs: [] };
     }
     return Object.assign(r, { archivo, filas });
+  }
+  function opcionesCuenta(l) {
+    const lista = D.cuentas.slice().sort((a, b) => a.orden - b.orden);
+    const ops = lista.map(c => `<option value="${esc(c.id)}" ${c.id === l.cuentaId ? 'selected' : ''}>${esc(c.nombre)}${c.clase === 'ahorro' ? ' (ahorro)' : ''}</option>`);
+    if (!cuenta(l.cuentaId)) ops.unshift(`<option value="${esc(l.cuentaId)}" selected>${esc(l.cuentaNombre)} (nueva)</option>`);
+    ops.push('<option value="__otra">Otra cuenta nueva…</option>');
+    return ops.join('');
   }
   function preparaImportacion(lecturas) {
     const ids = new Set(D.movs.map(m => m.id));
@@ -919,7 +927,10 @@
     $('#impRes').innerHTML = `<section class="tarjeta lista" style="background:#1A1E20">
       ${lecturas.map(l => l.error && !l.cabecera ? `<div class="fila"><span class="cuerpo"><span class="tit">${esc(l.archivo)}</span><span class="sub aviso" style="display:block">${esc(l.error)}</span></span></div>`
         : (l.error || !l.movs.length) ? `<div class="fila"><span class="cuerpo"><span class="tit">${esc(l.archivo)}</span><span class="sub aviso" style="display:block">${esc(l.error || 'No salen movimientos con estas columnas')}: elige las columnas abajo.</span></span></div>`
-        : `<div class="fila"><span class="cuerpo"><span class="tit">${esc((cuenta(l.cuentaId) || {}).nombre || l.cuentaNombre)}</span><span class="sub" style="display:block">${rango(l)} · ${l.repetidos} ya estaban</span></span><span class="imp pos">${l.nuevos} nuevos</span></div>`).join('')}
+        : `<div class="fila" style="flex-wrap:wrap"><span class="cuerpo"><span class="tit">${esc(l.archivo)}</span><span class="sub" style="display:block">${rango(l)} · ${l.repetidos} ya estaban</span></span><span class="imp pos">${l.nuevos} nuevos</span>
+            <label class="campo" style="width:100%">Cuenta<select class="impCta" data-i="${lecturas.indexOf(l)}">${opcionesCuenta(l)}</select></label>
+            ${!cuenta(l.cuentaId) ? `${!l.generico ? `<label class="campo" style="width:100%">Nombre de esta cuenta<input class="impNomCta" data-id="${esc(l.cuentaId)}" value="${esc(l.cuentaNombre)}"></label>` : ''}
+              <label class="campo" style="width:100%">Tipo de cuenta<select class="impClase" data-id="${esc(l.cuentaId)}"><option value="corriente">Corriente (cuenta en el saldo de hoy)</option><option value="ahorro">Ahorro (aparte, en la hucha)</option></select></label>` : ''}</div>`).join('')}
       </section>
       ${lecturas.map((l, i) => l.generico && l.cabecera ? `<section class="tarjeta" style="background:#1A1E20;display:flex;flex-direction:column;gap:10px">
         <div class="t-cab"><h2 style="font-size:15px">${esc(l.archivo)}</h2></div>
@@ -938,6 +949,7 @@
     const plan = S.plan; if (!plan) return;
     const btn = document.querySelector('[data-acc="guardaImport"]'); if (btn) { btn.disabled = true; btn.textContent = 'Guardando…'; }
     document.querySelectorAll('.impNomCta').forEach(i => { const c = plan.cuentasNuevas.find(x => x.id === i.dataset.id); if (c && i.value.trim()) c.nombre = i.value.trim(); });
+    document.querySelectorAll('.impClase').forEach(i => { const c = plan.cuentasNuevas.find(x => x.id === i.dataset.id); if (c) c.clase = i.value; });
     plan.cuentasNuevas.forEach(c => D.cuentas.push(c));
     const formatos = Object.assign({}, D.config.formatos || {});
     let nuevosFormatos = false;
@@ -1203,12 +1215,20 @@
   });
   document.addEventListener('change', e => {
     if (e.target.id === 'mCat') $('#mSub').innerHTML = opcionesSub($('#mTipo').value, e.target.value);
+    if (e.target.classList.contains('impCta')) {
+      const i = +e.target.dataset.i, l = S.lecturas[i];
+      let c = cuenta(e.target.value);
+      if (e.target.value === '__otra') c = { id: (l.cuentaId.split('~')[0]) + '~' + uid().slice(-5), nombre: l.banco + ' (otra cuenta)' };
+      else if (!c) c = { id: e.target.value, nombre: l.cuentaNombre };
+      S.lecturas[i] = leeConFormato(l.filas, l.archivo, l.generico ? l.mapa : undefined, c);
+      preparaImportacion(S.lecturas);
+    }
     if (e.target.classList.contains('mapCol')) {
       const i = +e.target.dataset.i, l = S.lecturas[i], v = +e.target.value;
       const m = Object.assign({ fecha: -1, conceptos: [], importe: -1, cargo: -1, abono: -1, saldo: -1 }, JSON.parse(JSON.stringify(l.mapa)));
       const campo = { Fecha: 'fecha', Importe: 'importe', Saldo: 'saldo', Cargo: 'cargo', Abono: 'abono' }[e.target.dataset.c];
       if (campo) m[campo] = v; else m.conceptos = [v].concat((m.conceptos || []).filter(x => x !== v).slice(0, 1));
-      S.lecturas[i] = leeConFormato(l.filas, l.archivo, m);
+      S.lecturas[i] = leeConFormato(l.filas, l.archivo, m, cuenta(l.cuentaId));
       if (!S.lecturas[i].mapa) S.lecturas[i].mapa = m;
       preparaImportacion(S.lecturas);
     }

@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.1.1 · 3 de diciembre de 2026
+- Importar: se puede elegir a qué cuenta pertenece cada archivo (útil con dos cuentas del mismo banco, como las de ahorro), o crear otra cuenta nueva.
+
 ## 1.1.0 · 3 de diciembre de 2026
 - La app se actualiza sola, también estando abierta: busca versión nueva al volver a ella y cada 15 minutos, y se recarga cuando no estás haciendo nada, sin pedir el PIN y en la misma pantalla.
 
