@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.1.1';
+  const APP_VERSION = '1.2.0';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -299,13 +299,43 @@
       <span class="cuerpo"><span class="tit">${esc(o.r.nombre)}</span><span class="sub ${o.estado === 'retrasado' || o.estimado ? 'aviso' : o.pago ? 'ok' : ''}" style="display:block">${o.pago ? 'Pagado · ' + fechaCorta(o.pago.fecha) : o.estado === 'retrasado' ? 'Aún no ha pasado por el banco' : o.estimado ? 'Estimado · por confirmar' : esc(o.r.categoria + ' › ' + o.r.subcategoria)}</span></span>
       <span class="imp ${o.r.tipo === 'ingreso' ? 'pos' : ''}">${o.estimado ? '≈ ' : ''}${o.r.tipo === 'ingreso' ? '+' : ''}${euros(o.pago ? Math.abs(o.pago.importe) : o.importe)}</span></button>`;
 
+  // Categorías: las de serie más las que crea cada usuario (se guardan en su hoja, en Config › categoriasExtra).
+  function CATS(tipo) {
+    const base = P.CATEGORIAS[tipo] || P.CATEGORIAS.gasto;
+    const extra = ((D.config.categoriasExtra || {})[tipo]) || {};
+    const r = {};
+    Object.keys(base).forEach(c => { r[c] = base[c].slice(); });
+    Object.keys(extra).forEach(c => { r[c] = (r[c] || []).concat((extra[c] || []).filter(x => !(r[c] || []).includes(x))); });
+    return r;
+  }
+  const esPropia = (tipo, cat, sub) => { const e = ((D.config.categoriasExtra || {})[tipo] || {})[cat]; return !!e && (sub == null ? !(P.CATEGORIAS[tipo] || {})[cat] : e.includes(sub)); };
   function opcionesCat(tipo, actual) {
-    const grupos = P.CATEGORIAS[tipo] || P.CATEGORIAS.gasto;
-    return Object.keys(grupos).map(c => `<option ${c === actual ? 'selected' : ''}>${esc(c)}</option>`).join('');
+    const lista = Object.keys(CATS(tipo));
+    if (actual && !lista.includes(actual)) lista.push(actual);
+    return lista.map(c => `<option ${c === actual ? 'selected' : ''}>${esc(c)}</option>`).join('') + '<option value="__nueva">+ Nueva categoría…</option>';
   }
   function opcionesSub(tipo, cat, actual) {
-    const subs = (P.CATEGORIAS[tipo] || {})[cat] || [];
-    return subs.map(s => `<option ${s === actual ? 'selected' : ''}>${esc(s)}</option>`).join('');
+    const subs = (CATS(tipo)[cat] || []).slice();
+    if (actual && !subs.includes(actual)) subs.push(actual);
+    return subs.map(s => `<option ${s === actual ? 'selected' : ''}>${esc(s)}</option>`).join('') + '<option value="__nueva">+ Nueva subcategoría…</option>';
+  }
+  function anadeCategoria(tipo, cat, sub) {
+    const extra = JSON.parse(JSON.stringify(D.config.categoriasExtra || {}));
+    extra[tipo] = extra[tipo] || {};
+    extra[tipo][cat] = extra[tipo][cat] || [];
+    if (sub && !(CATS(tipo)[cat] || []).includes(sub)) extra[tipo][cat].push(sub);
+    guardaConfig('categoriasExtra', extra);
+  }
+  // Sustituye el desplegable por un campo para escribir el nombre nuevo.
+  function pideNombre(select, que) {
+    const caja = document.createElement('div');
+    caja.className = 'nuevoNombre'; caja.style.cssText = 'display:flex;gap:8px;margin-top:6px';
+    caja.innerHTML = `<input placeholder="${que === 'cat' ? 'Nombre de la categoría' : 'Nombre de la subcategoría'}" style="flex:1;min-width:0;height:42px;border-radius:12px;border:1px solid var(--borde);background:var(--tarjeta2);padding:0 12px;font-size:16px">
+      <button type="button" class="mini on" data-acc="confirmaNombre" data-que="${que}">Añadir</button><button type="button" class="mini" data-acc="cancelaNombre">✕</button>`;
+    select.dataset.previo = select.dataset.previo || '';
+    select.style.display = 'none';
+    select.parentNode.appendChild(caja);
+    caja.querySelector('input').focus();
   }
 
   // ---------- Pintado ----------
@@ -457,7 +487,7 @@
     const ocho = [...Array(8)].map((_, i) => ymSuma(ym, i - 7));
     const vals = ocho.map(gasto), max = Math.max(...vals, mediaMes, 1);
     const ingresos = (pm[ym] || []).filter(m => m.tipo === 'ingreso').reduce((s, m) => s + m.importe, 0);
-    const cats = Object.keys(P.CATEGORIAS.gasto).map(c => {
+    const cats = Object.keys(CATS('gasto')).map(c => {
       const de = k => -(pm[k] || []).filter(m => m.tipo === 'gasto' && m.categoria === c).reduce((s, m) => s + m.importe, 0);
       const v = de(ym), med = ant.length ? ant.reduce((s, k) => s + de(k), 0) / ant.length : 0;
       return { c, v, med, d: med ? Math.round((v - med) / med * 100) : 0, serie: ocho.map(de) };
@@ -556,7 +586,7 @@
     <div class="pagina">
       <div class="chips">${chip('periodo', 'todo', 'Todo')}${chip('periodo', 'mes', 'Este mes')}${chip('periodo', '3m', '3 meses')}${chip('periodo', 'anio', '12 meses')}</div>
       <div class="chips">${chip('tipo', '', 'Todos')}${chip('tipo', 'gasto', 'Gastos')}${chip('tipo', 'ingreso', 'Ingresos')}${chip('tipo', 'traspaso', 'Traspasos')}</div>
-      <div class="chips">${chip('cat', '', 'Todas')}${Object.keys(P.CATEGORIAS.gasto).map(c => chip('cat', c, esc(c))).join('')}</div>
+      <div class="chips">${chip('cat', '', 'Todas')}${Object.keys(CATS('gasto')).map(c => chip('cat', c, esc(c))).join('')}</div>
       ${b.ym || b.sinCat ? `<div class="banda"><span>${b.sinCat ? 'Solo sin categoría' : 'Solo ' + nombreMes(b.ym) + ' ' + b.ym.slice(0, 4)}</span><button class="mini" data-acc="quitaFiltroExtra">Quitar</button></div>` : ''}
       <div class="sub">${res.length} resultado(s)${res.length ? ' · ' + euros(total, true) : ''}${res.length > 300 ? ' · se muestran los 300 más recientes' : ''}</div>
       <section class="tarjeta lista" style="padding-top:2px">${html || '<div class="vacio">Sin resultados</div>'}</section>
@@ -580,6 +610,12 @@
       <section class="tarjeta" style="display:flex;flex-direction:column;gap:12px"><h2 style="font-size:17px">Coches</h2>
         <label class="campo">Nombres, separados por comas<input id="vehiculos" value="${esc(veh)}"></label>
         <button class="mini on" data-acc="guardaVehiculos" style="align-self:flex-start">Guardar</button>
+      </section>
+      <section class="tarjeta lista"><div class="t-cab"><h2>Categorías</h2><button class="mini" data-acc="nuevaCatAjustes">Añadir</button></div>
+        <div class="sub">También puedes crearlas desde cualquier desplegable de categoría, con «+ Nueva…». Las tuyas se pueden quitar.</div>
+        ${['gasto', 'ingreso', 'traspaso'].map(t => Object.entries(CATS(t)).map(([c, subs]) => `<div class="fila" style="flex-wrap:wrap;align-items:flex-start"><span class="cuerpo"><span class="tit">${esc(c)}${t !== 'gasto' ? ' <span class="sub">(' + t + ')</span>' : ''}</span>
+          <span class="sub" style="display:block;white-space:normal">${subs.map(sb => esPropia(t, c, sb) && !esPropia(t, c) ? `${esc(sb)} <button class="mini" style="height:24px;padding:0 8px" data-acc="quitaCategoria" data-tipo="${t}" data-cat="${esc(c)}" data-sub="${esc(sb)}" aria-label="Quitar ${esc(sb)}">✕</button>` : esc(sb)).join(' · ')}</span></span>
+          ${esPropia(t, c) ? `<button class="mini" data-acc="quitaCategoria" data-tipo="${t}" data-cat="${esc(c)}">Quitar</button>` : ''}</div>`).join('')).join('')}
       </section>
       <section class="tarjeta lista"><div class="t-cab"><h2>Reglas aprendidas</h2><span class="sub">${D.reglas.length}</span></div>
         ${D.reglas.map(r => `<div class="fila"><span class="cuerpo"><span class="tit">«${esc(r.patron)}»</span><span class="sub" style="display:block">${esc(r.tipo === 'traspaso' ? 'Traspaso' : r.categoria + ' › ' + r.subcategoria)}</span></span><button class="mini" data-acc="borraRegla" data-p="${esc(r.patron)}">Quitar</button></div>`).join('') || '<div class="vacio">Se crean al marcar «Aplicar a todos los parecidos» en un movimiento</div>'}
@@ -1009,6 +1045,51 @@
     nuevo(el) { hNuevo(el.dataset.tipo); },
     importar: hImportar,
     guardaImport: guardaImportacion,
+    confirmaNombre(el) {
+      const n = S.nuevo; if (!n) return;
+      const caja = el.closest('.nuevoNombre');
+      const nombre = caja.querySelector('input').value.trim().replace(/\s+/g, ' ');
+      if (!nombre) return aviso('Escribe un nombre');
+      const nom = nombre[0].toUpperCase() + nombre.slice(1);
+      const sel = n.sel;
+      // Selects emparejados: en las hojas, #mCat/#mSub; en sugerencias, .sCat/.sSub con el mismo data-i.
+      const parCat = sel.classList.contains('sSub') ? document.querySelector('.sCat[data-i="' + sel.dataset.i + '"]') : $('#mCat');
+      const parSub = sel.classList.contains('sCat') ? document.querySelector('.sSub[data-i="' + sel.dataset.i + '"]') : $('#mSub');
+      if (n.que === 'cat') {
+        if (CATS(n.tipo)[nom]) aviso('Ya existía: queda elegida');
+        else anadeCategoria(n.tipo, nom, 'General');
+        parCat.innerHTML = opcionesCat(n.tipo, nom);
+        if (parSub) parSub.innerHTML = opcionesSub(n.tipo, nom, (CATS(n.tipo)[nom] || [])[0]);
+      } else {
+        const cat = parCat.value;
+        anadeCategoria(n.tipo, cat, nom);
+        parSub.innerHTML = opcionesSub(n.tipo, cat, nom);
+      }
+      sel.style.display = ''; caja.remove(); S.nuevo = null;
+      aviso('Añadida'); guarda();
+    },
+    cancelaNombre(el) {
+      const n = S.nuevo; const caja = el.closest('.nuevoNombre');
+      if (n) { n.sel.style.display = ''; n.sel.value = n.sel.dataset.previo || n.sel.options[0].value; }
+      caja.remove(); S.nuevo = null;
+    },
+    quitaCategoria(el) {
+      const tipo = el.dataset.tipo, cat = el.dataset.cat, sub = el.dataset.sub;
+      const extra = JSON.parse(JSON.stringify(D.config.categoriasExtra || {}));
+      if (!extra[tipo] || !extra[tipo][cat]) return;
+      const usados = D.movs.filter(m => m.categoria === cat && (sub ? m.subcategoria === sub : true)).length;
+      if (sub) extra[tipo][cat] = extra[tipo][cat].filter(x => x !== sub); else delete extra[tipo][cat];
+      guardaConfig('categoriasExtra', extra); guarda(); pinta();
+      aviso(usados ? 'Quitada de la lista; ' + usados + ' movimiento(s) la conservan' : 'Quitada');
+    },
+    nuevaCatAjustes() {
+      abreHoja(`<h2>Nueva categoría o subcategoría</h2>
+        <input type="hidden" id="mTipo" value="gasto">
+        <label class="campo">Categoría<select id="mCat">${opcionesCat('gasto', 'Hogar')}</select></label>
+        <label class="campo">Subcategoría<select id="mSub">${opcionesSub('gasto', 'Hogar')}</select></label>
+        <div class="sub">Elige «+ Nueva categoría…» o «+ Nueva subcategoría…» en los desplegables.</div>
+        <button class="btn sec" data-acc="cerrarHoja">Hecho</button>`);
+    },
     cambiaModo(el) {
       const i = +el.dataset.i, l = S.lecturas[i];
       const m = JSON.parse(JSON.stringify(l.mapa));
@@ -1213,7 +1294,15 @@
     if (el.tagName === 'A') e.preventDefault();
     accion(el.dataset.acc, el, e);
   });
+  document.addEventListener('focusin', e => { if (e.target.tagName === 'SELECT' && e.target.value !== '__nueva') e.target.dataset.previo = e.target.value; });
   document.addEventListener('change', e => {
+    if (e.target.tagName === 'SELECT' && e.target.value === '__nueva') {
+      const t = e.target;
+      const tipo = t.classList.contains('sCat') || t.classList.contains('sSub') ? 'gasto' : ($('#mTipo') ? $('#mTipo').value : 'gasto');
+      if (t.id === 'mSub' || t.classList.contains('sSub')) { S.nuevo = { sel: t, que: 'sub', tipo }; pideNombre(t, 'sub'); }
+      else { S.nuevo = { sel: t, que: 'cat', tipo }; pideNombre(t, 'cat'); }
+      return;
+    }
     if (e.target.id === 'mCat') $('#mSub').innerHTML = opcionesSub($('#mTipo').value, e.target.value);
     if (e.target.classList.contains('impCta')) {
       const i = +e.target.dataset.i, l = S.lecturas[i];

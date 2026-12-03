@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.2.0 · 3 de diciembre de 2026
+- Categorías y subcategorías propias: se crean desde cualquier desplegable («+ Nueva…») o en Ajustes › Categorías, y se guardan en tu hoja.
+
 ## 1.1.1 · 3 de diciembre de 2026
 - Importar: se puede elegir a qué cuenta pertenece cada archivo (útil con dos cuentas del mismo banco, como las de ahorro), o crear otra cuenta nueva.
 
