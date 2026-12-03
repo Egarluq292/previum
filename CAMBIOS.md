@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.3.1 · 4 de diciembre de 2026
+- Conexión con el banco: si el ID de la aplicación se pega con «.pem» al final, se quita solo.
+
 ## 1.3.0 · 3 de diciembre de 2026
 - Conexión directa con el banco (Enable Banking): trae solos los movimientos y el saldo al abrir la app; avisa antes de que caduque el permiso y se renueva con un botón. Sin duplicar lo ya importado por archivo.
 
