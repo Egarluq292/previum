@@ -1,5 +1,5 @@
 /* Prévium · service worker: la app abre sin conexión. Los datos van aparte (hoja de Google). */
-const CACHE = 'previum-1.0.1';
+const CACHE = 'previum-1.0.2';
 const ARCHIVOS = [
   './', 'index.html', 'styles.css', 'js/app.js', 'js/importador.js', 'js/google.js', 'js/config.js', 'manifest.webmanifest',
   'iconos/icono-192.png', 'iconos/icono-512.png', 'iconos/icono-maskable-512.png', 'iconos/apple-touch-icon.png', 'iconos/favicon.png',

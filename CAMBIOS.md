@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.0.2 · 3 de diciembre de 2026
+- Coches: botón «Añadir o quitar» para gestionar los coches desde su propia pantalla.
+
 ## 1.0.0 · 3 de diciembre de 2026
 Primera versión.
 - Cada persona entra con su cuenta de Google; la app crea sola su hoja en Drive y su calendario «Prévium».

@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.0.2';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -504,7 +504,7 @@
     const libres = D.movs.filter(m => m.categoria === 'Coche' && ['ITV', 'Taller y ruedas'].includes(m.subcategoria) && !asignados.has(m.id)).sort((a, b) => a.fecha < b.fecha ? 1 : -1);
     const anio = h.slice(0, 4);
     const gastado = hist.filter(m => m.fecha.startsWith(anio)).reduce((s, m) => s + num(m.importe), 0);
-    return `<div class="cab"><h1>Coches</h1></div>
+    return `<div class="cab"><h1>Coches</h1><button class="mini" data-acc="editaCoches">Añadir o quitar</button></div>
     <div class="pagina">
       <div class="seg" role="group" aria-label="Vehículo">${veh.map(x => `<button class="${x === v ? 'on' : ''}" data-acc="coche" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
       <section class="tarjeta lista">
@@ -1133,10 +1133,16 @@
       aviso('Guardado'); guarda();
     },
     async calendarioYa() { aviso('Actualizando el calendario…'); try { await vaciaCola(); } catch (e) {} sincronizaCalendario(true); },
+    editaCoches() {
+      abreHoja(`<h2>Tus coches</h2><div class="sub">Escribe todos, separados por comas. Si quitas uno, su historial se conserva y vuelve a aparecer si lo añades con el mismo nombre.</div>
+        <label class="campo">Coches<input id="vehiculos" value="${esc(vehiculos().join(', '))}" placeholder="Ej.: Golf, Clio"></label>
+        <button class="btn" data-acc="guardaVehiculos">Guardar</button>`);
+      setTimeout(() => { const i = $('#vehiculos'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 100);
+    },
     guardaVehiculos() {
       const v = $('#vehiculos').value.split(',').map(s => s.trim()).filter(Boolean);
       if (!v.length) return aviso('Escribe al menos un coche');
-      guardaConfig('vehiculos', v); aviso('Guardado'); guarda(); pinta();
+      guardaConfig('vehiculos', v); cierraHoja(); aviso('Guardado'); guarda(); pinta();
     },
     borraRegla(el) { D.reglas = D.reglas.filter(r => r.patron !== el.dataset.p); encolaBorrar('Reglas', [el.dataset.p]); pinta(); guarda(); },
     async recargar() { aviso('Recargando…'); await descarga(); aviso(S.sinConexion ? 'Sin conexión' : 'Datos al día'); },
