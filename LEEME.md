@@ -32,6 +32,21 @@ En este repositorio: *Settings › Pages › Branch: main / (root) › Save*. La
 3. Crear un PIN (y, si quiere, activar la huella). Instalarla desde el menú del navegador: *Añadir a pantalla de inicio*.
 4. *Importar* → elegir los movimientos del último año de cada banco y revisar los recibos detectados.
 
+## Conexión directa con el banco (opcional)
+Prévium puede traer solos los movimientos y el saldo mediante **Enable Banking** (PSD2), en su modo gratuito para uso personal: cada persona se registra y vincula **sus** cuentas. El permiso del banco dura hasta 180 días; Prévium avisa antes de que caduque y se renueva con un botón.
+
+1. En <https://enablebanking.com/cp> entra con tu correo.
+2. *API applications › Register new application*:
+   - Environment: **Production**. Nombre: Prévium.
+   - Allowed redirect URLs: `https://egarluq292.github.io/previum/`
+   - URLs de privacidad y condiciones: puedes poner la misma dirección.
+   - Deja que el navegador **genere la clave privada**: se descarga un archivo `.pem` cuyo nombre es el ID de la aplicación.
+3. *Activate by linking accounts*: vincula tus cuentas (BBVA, ING…) con tus claves, en la página de cada banco.
+4. En Prévium, en el dispositivo que más uses: *Ajustes › Conexión con el banco › Configurar*: el ID de la aplicación y el archivo `.pem`. La clave queda guardada solo en ese dispositivo.
+5. *Conectar un banco* → elige el banco → da el permiso → elige a qué cuenta de Prévium va cada una.
+
+Si Prévium avisa de que hace falta el **intermediario**: en Cloudflare, *Workers y Pages › Crear › Worker*, pega [`herramientas/intermediario-cloudflare.js`](herramientas/intermediario-cloudflare.js), despliega y pon su dirección en *Configuración*. No guarda nada ni tiene claves: solo reenvía.
+
 ## Uso semanal
 - Los lunes a las 18:00 avisa el calendario «Prévium» para importar.
 - Sirve el Excel o CSV de cualquier banco. BBVA e ING se leen solos; con otros bancos, la primera vez se comprueban las columnas (fecha, concepto, importe o cargo/abono) y Prévium lo recuerda.
@@ -50,6 +65,8 @@ En este repositorio: *Settings › Pages › Branch: main / (root) › Save*. La
 |---|---|
 | `index.html`, `styles.css`, `js/app.js` | La app |
 | `js/google.js` | Entrada con Google, hoja en Drive y calendario |
+| `js/banco.js` | Conexión directa con el banco (Enable Banking) |
+| `herramientas/intermediario-cloudflare.js` | Intermediario opcional para la conexión con el banco |
 | `js/importador.js` | Lectura de extractos (BBVA, ING y cualquier Excel o CSV), categorías y detección de recibos |
 | `js/config.js` | ID de cliente de Google |
 | `sw.js`, `manifest.webmanifest`, `iconos/` | App instalable y sin conexión |

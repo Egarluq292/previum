@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.3.0 · 3 de diciembre de 2026
+- Conexión directa con el banco (Enable Banking): trae solos los movimientos y el saldo al abrir la app; avisa antes de que caduque el permiso y se renueva con un botón. Sin duplicar lo ya importado por archivo.
+
 ## 1.2.1 · 3 de diciembre de 2026
 - Al crear una categoría o subcategoría, el campo ocupa todo el ancho y el nombre se lee entero.
 

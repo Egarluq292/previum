@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.2.1';
+  const APP_VERSION = '1.3.0';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -82,6 +82,8 @@
 
   // ---------- Servidor ----------
   const PG = window.PreviumGoogle;
+  const PB = window.PreviumBanco;
+  PB.init(BD);
   const vehiculos = () => (D.config.vehiculos || []).filter(Boolean);
   // Abre sesión con Google (solo tras un toque) y prepara la hoja de esta persona.
   async function conecta(opc) {
@@ -352,7 +354,23 @@
     $('#raiz').innerHTML = v();
     S.vistaPintada = S.vista;
     window.scrollTo(0, y);
+    if (S.vista === 'ajustes') pintaSeccionBanco();
     if (S.vista === 'buscar') { const i = $('#q'); if (i && S.enfocaBusca) { i.focus(); S.enfocaBusca = false; } }
+  }
+  async function pintaSeccionBanco() {
+    const c = await PB.config(), hay = await PB.hayClave();
+    const filas = c.sesiones.map(se => {
+      const dias = se.hasta ? Math.floor((Date.parse(se.hasta) - Date.now()) / 86400000) : null;
+      return `<div class="fila" style="flex-wrap:wrap"><span class="cuerpo"><span class="tit">${esc(se.banco)}</span><span class="sub ${se.caducada || (dias != null && dias <= 10) ? 'aviso' : ''}" style="display:block">${se.caducada ? 'Permiso caducado' : dias != null ? 'Permiso válido ' + dias + ' día(s) más' : ''} · ${se.cuentas.filter(x => x.cuenta && x.cuenta !== '__no').length} cuenta(s)</span></span>
+        <div class="fila-btns" style="width:100%"><button class="mini" data-acc="cuentasBanco" data-id="${esc(se.id)}">Cuentas</button><button class="mini" data-acc="renuevaBanco" data-b="${esc(se.banco)}">Renovar permiso</button><button class="mini" data-acc="quitaBanco" data-id="${esc(se.id)}">Desconectar</button></div></div>`;
+    }).join('');
+    const html = (c.appId && hay ? `${filas}
+        <div class="fila-btns" style="margin:10px 0 8px"><button class="mini on" data-acc="vinculaBanco">Conectar un banco</button>${c.sesiones.length ? '<button class="mini" data-acc="sincBanco">Actualizar ahora</button>' : ''}<button class="mini" data-acc="configBanco">Configuración</button></div>
+        ${c.ultima ? `<div class="sub" style="padding-bottom:8px">Última actualización: ${new Date(c.ultima).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>` : ''}`
+      : `<div class="fila-btns" style="margin:10px 0 8px"><button class="mini on" data-acc="configBanco">Configurar</button></div>`);
+    S.bancoHtml = html;
+    const sec = $('#secBanco');
+    if (sec) { const cab = sec.querySelector('.t-cab').outerHTML + sec.querySelector('.sub').outerHTML; sec.innerHTML = cab + html; }
   }
   function bandaConexion() {
     if (S.sinSesion) return `<div class="banda"><span>Sin conectar con Google${cola.length ? ': ' + cola.length + ' cambio(s) guardados solo en el móvil' : ''}</span><button class="mini on" data-acc="conectar">Conectar</button></div>`;
@@ -387,6 +405,7 @@
     </div>
     <div class="pagina">
       ${bandaConexion()}
+      ${htmlAvisosBanco()}
       ${p.falta.length ? `<div class="banda"><span>Falta el saldo de ${p.falta.map(c => esc(c.nombre)).join(' y ')}: sin él, el saldo no es completo.</span><button class="mini" data-acc="ir" data-v="ajustes">Poner</button></div>` : ''}
       ${instalar ? `<div class="banda"><span>${S.instalable ? 'Instala Prévium para abrirla como una app.' : 'Para instalarla: menú del navegador › «Añadir a pantalla de inicio».'}</span>${S.instalable ? '<button class="mini on" data-acc="instalar">Instalar</button>' : '<button class="mini" data-acc="noInstalar">Ocultar</button>'}</div>` : ''}
       ${sug ? `<div class="banda"><span>He detectado ${sug} recibo(s) que se repiten.</span><button class="mini on" data-acc="sugerencias">Revisar</button></div>` : ''}
@@ -614,6 +633,10 @@
         <label class="campo">Nombres, separados por comas<input id="vehiculos" value="${esc(veh)}"></label>
         <button class="mini on" data-acc="guardaVehiculos" style="align-self:flex-start">Guardar</button>
       </section>
+      <section class="tarjeta lista" id="secBanco"><div class="t-cab"><h2>Conexión con el banco</h2></div>
+        <div class="sub">Trae solos los movimientos y el saldo. Se configura en cada dispositivo; basta con uno.</div>
+        ${S.bancoHtml || '<div class="vacio">Cargando…</div>'}
+      </section>
       <section class="tarjeta lista"><div class="t-cab"><h2>Categorías</h2><button class="mini" data-acc="nuevaCatAjustes">Añadir</button></div>
         <div class="sub">También puedes crearlas desde cualquier desplegable de categoría, con «+ Nueva…». Las tuyas se pueden quitar.</div>
         ${['gasto', 'ingreso', 'traspaso'].map(t => Object.entries(CATS(t)).map(([c, subs]) => `<div class="fila" style="flex-wrap:wrap;align-items:flex-start"><span class="cuerpo"><span class="tit">${esc(c)}${t !== 'gasto' ? ' <span class="sub">(' + t + ')</span>' : ''}</span>
@@ -686,7 +709,16 @@
     pinta();
     // Aún dentro del toque: se reabre la sesión de Google (si el navegador lo bloquea, queda el botón «Conectar»).
     if (!PG.tieneToken()) { try { await conecta(); } catch (e) { S.sinSesion = true; } }
-    descarga();
+    await descarga();
+    trasAbrir();
+  }
+  // Después de abrir: vuelta del banco (si venimos de dar permiso) o sincronización automática.
+  async function trasAbrir() {
+    let v = null;
+    try { v = JSON.parse(sessionStorage.getItem('previum-banco-vuelta') || 'null'); sessionStorage.removeItem('previum-banco-vuelta'); } catch (e) {}
+    if (v) return procesaVueltaBanco(v);
+    const c = await PB.config();
+    if (c.sesiones.length && (!c.ultima || Date.now() - c.ultima > 6 * 3600000)) sincronizaBanco(false);
   }
   async function pulsaTecla(d) {
     if (S.espera) return;
@@ -922,6 +954,11 @@
     }
     return Object.assign(r, { archivo, filas });
   }
+  function pintaBancos(q) {
+    const n = P.normaliza(q);
+    const l = (S.bancos || []).filter(b => !n || P.normaliza(b.nombre).includes(n)).slice(0, 40);
+    return l.map(b => `<button class="fila" data-acc="eligeBanco" data-b="${esc(b.nombre)}"><span class="cuerpo"><span class="tit">${esc(b.nombre)}</span></span>${ICO.der}</button>`).join('') || '<div class="vacio">Sin resultados</div>';
+  }
   function opcionesCuenta(l) {
     const lista = D.cuentas.slice().sort((a, b) => a.orden - b.orden);
     const ops = lista.map(c => `<option value="${esc(c.id)}" ${c.id === l.cuentaId ? 'selected' : ''}>${esc(c.nombre)}${c.clase === 'ahorro' ? ' (ahorro)' : ''}</option>`);
@@ -1011,6 +1048,129 @@
     if (sugerencias().length) setTimeout(hSugerencias, 350);
   }
 
+  // ---------- Conexión con el banco ----------
+  const volverA = () => location.origin + location.pathname;
+  async function bandaBanco() {
+    const c = await PB.config();
+    const hoyMs = Date.now();
+    const avisos = c.sesiones.map(se => {
+      const dias = se.hasta ? Math.floor((Date.parse(se.hasta) - hoyMs) / 86400000) : 999;
+      if (se.caducada || dias < 0) return { se, txt: 'El permiso de ' + se.banco + ' ha caducado: los movimientos ya no llegan solos.' };
+      if (dias <= 10) return { se, txt: 'El permiso de ' + se.banco + ' caduca en ' + dias + ' día(s).' };
+      return null;
+    }).filter(Boolean);
+    S.avisosBanco = avisos;
+    if (c.errorCors && !c.proxy) S.avisosBanco.push({ cors: true, txt: 'Tu banco no deja conectar directamente: falta el intermediario (te lo explica Claude).' });
+  }
+  function htmlAvisosBanco() {
+    return (S.avisosBanco || []).map(a => `<div class="banda"><span>${esc(a.txt)}</span>${a.se ? `<button class="mini on" data-acc="renuevaBanco" data-b="${esc(a.se.banco)}">Renovar</button>` : `<button class="mini" data-acc="ir" data-v="ajustes">Ver</button>`}</div>`).join('');
+  }
+
+  async function procesaVueltaBanco(v) {
+    if (v.error) { aviso('El banco no dio el permiso: ' + v.error); return; }
+    try {
+      aviso('Conectando con tu banco…');
+      const se = await PB.completaPermiso(v.code, v.state);
+      hAsignaCuentas(se, true);
+    } catch (e) { aviso(e.message); }
+  }
+
+  // A qué cuenta de Prévium va cada cuenta del banco.
+  async function hAsignaCuentas(se, nuevo) {
+    const lista = D.cuentas.slice().sort((a, b) => a.orden - b.orden);
+    const sugerida = cu => {
+      if (cu.cuenta) return cu.cuenta;
+      const porNum = lista.find(c => cu.iban4 && c.id.endsWith(cu.iban4));
+      if (porNum) return porNum.id;
+      const mismoBanco = lista.filter(c => P.normaliza(c.nombre).includes(P.normaliza(se.banco).split(' ')[0]) || c.id.startsWith(P.normaliza(se.banco).split(' ')[0]));
+      return mismoBanco.length === 1 && se.cuentas.length === 1 ? mismoBanco[0].id : '__nueva';
+    };
+    abreHoja(`<h2>${nuevo ? 'Conectado con ' + esc(se.banco) : 'Cuentas de ' + esc(se.banco)}</h2>
+      <div class="sub">Elige a qué cuenta de Prévium va cada una. Si ya importabas su extracto, elige esa misma: Prévium seguirá desde el último movimiento sin duplicar.</div>
+      ${se.cuentas.map((cu, i) => `<section class="tarjeta" style="background:#1A1E20;display:flex;flex-direction:column;gap:10px">
+        <div class="tit" style="font-size:15px">${esc(cu.nombre || 'Cuenta')}${cu.iban4 ? ' ···' + esc(cu.iban4) : ''}</div>
+        <label class="campo">En Prévium<select class="asCta" data-i="${i}">
+          ${lista.map(c => `<option value="${esc(c.id)}" ${sugerida(cu) === c.id ? 'selected' : ''}>${esc(c.nombre)}${c.clase === 'ahorro' ? ' (ahorro)' : ''}</option>`).join('')}
+          <option value="__nueva" ${sugerida(cu) === '__nueva' ? 'selected' : ''}>Nueva cuenta corriente</option>
+          <option value="__ahorro">Nueva cuenta de ahorro</option>
+          <option value="__no" ${cu.cuenta === '__no' ? 'selected' : ''}>No traer esta cuenta</option></select></label>
+      </section>`).join('')}
+      <button class="btn" data-acc="guardaAsignacion" data-id="${esc(se.id)}">Guardar y traer movimientos</button>`);
+  }
+
+  let sincronizando = null;
+  async function sincronizaBanco(manual) {
+    if (sincronizando) return sincronizando;
+    sincronizando = (async () => {
+      const c = await PB.config();
+      if (!c.sesiones.length) { if (manual) aviso('No hay ningún banco conectado'); return; }
+      let total = 0, errores = [];
+      for (const se of c.sesiones) {
+        if (se.caducada) continue;
+        for (const cu of se.cuentas) {
+          if (!cu.cuenta || cu.cuenta === '__no' || !cuenta(cu.cuenta)) continue;
+          try {
+            // Desde la última sincronización (con 5 días de margen) o, la primera vez, desde el último movimiento importado de esa cuenta.
+            const ultimoArchivo = D.movs.filter(m => m.cuenta === cu.cuenta && !String(m.id).startsWith('eb-') && m.estado !== 'provisional').reduce((u, m) => m.fecha > u ? m.fecha : u, '');
+            const desde = cu.ultima ? sumaDias(cu.ultima, -5) : (ultimoArchivo ? sumaDias(ultimoArchivo, 1) : sumaDias(hoy(), -365));
+            const txs = await PB.movimientos(cu.uid, desde);
+            const movs = txs.map(t => PB.aMovimiento(t, cu.cuenta, P.hash)).filter(Boolean);
+            total += integraMovimientos(movs, ultimoArchivo);
+            const sal = await PB.saldo(cu.uid);
+            if (sal != null) { Object.assign(cuenta(cu.cuenta), { saldoBase: sal, fechaBase: hoy() }); encola('Cuentas', [cuenta(cu.cuenta)]); }
+            cu.ultima = hoy();
+          } catch (e) {
+            if (e.codigo === 'CADUCADA') { se.caducada = true; errores.push('El permiso de ' + se.banco + ' ha caducado'); break; }
+            if (e.codigo === 'CORS') c.errorCors = true;
+            errores.push(se.banco + ': ' + e.message);
+          }
+        }
+      }
+      c.ultima = Date.now(); await PB.guardaConfig(c);
+      await bandaBanco();
+      await persiste(); pinta();
+      if (errores.length) aviso(errores[0]);
+      else if (manual || total) aviso(total ? total + ' movimiento(s) nuevos del banco' : 'Todo al día');
+      if (total || cola.length) guarda();
+    })();
+    try { await sincronizando; } finally { sincronizando = null; }
+  }
+
+  // Añade movimientos que llegan del banco: sin repetir lo que ya entró por archivo, uniendo lo apuntado a mano y categorizando.
+  function integraMovimientos(movs, ultimoArchivo) {
+    const ids = new Set(D.movs.map(m => m.id));
+    const usados = new Set();
+    const nuevos = [], unidos = [];
+    movs.forEach(m => {
+      if (ids.has(m.id)) return;
+      // Coincide con uno que ya vino en un extracto (mismo importe, ±2 días): se salta.
+      if (D.movs.some(x => x.cuenta === m.cuenta && !String(x.id).startsWith('eb-') && x.estado !== 'provisional' && !usados.has(x.id) && Math.abs(x.importe - m.importe) < 0.005 && Math.abs(difDias(x.fecha, m.fecha)) <= 2 && (usados.add(x.id) || true))) return;
+      ids.add(m.id);
+      const nm = Object.assign({ nombre: P.nombreVisible(m.concepto, m.detalle), nota: '', estado: 'importado', recurrente: '', creado: hoy() }, m);
+      Object.assign(nm, categoriza(nm)); delete nm.regla;
+      const p = D.movs.find(x => x.estado === 'provisional' && !usados.has(x.id) && Math.abs(x.importe - nm.importe) < 0.005 && Math.abs(difDias(x.fecha, nm.fecha)) <= 4 && (!x.cuenta || x.cuenta === nm.cuenta));
+      if (p) { usados.add(p.id); unidos.push(p.id); Object.assign(nm, { tipo: p.tipo, categoria: p.categoria, subcategoria: p.subcategoria, nota: p.nota }); }
+      nuevos.push(nm);
+    });
+    if (!nuevos.length) return 0;
+    D.movs = D.movs.filter(m => !unidos.includes(m.id)).concat(nuevos);
+    enlazaRecurrentes(nuevos);
+    encolaBorrar('Movimientos', unidos);
+    encola('Movimientos', nuevos);
+    return nuevos.length;
+  }
+
+  async function hConfigBanco() {
+    const c = await PB.config();
+    const hay = await PB.hayClave();
+    abreHoja(`<h2>Configurar la conexión</h2>
+      <div class="sub">Datos de tu aplicación en Enable Banking. La clave se guarda solo en este móvil y no se puede volver a leer.</div>
+      <label class="campo">ID de la aplicación<input id="ebApp" value="${esc(c.appId)}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"></label>
+      <label class="campo">Clave privada (archivo .pem)${hay ? ' · <span class="ok">ya guardada</span>' : ''}<input id="ebPem" type="file" accept=".pem,application/x-pem-file,text/plain" style="padding:10px 14px;height:auto"></label>
+      <label class="campo">Intermediario (solo si la app te lo pide)<input id="ebProxy" type="url" value="${esc(c.proxy || '')}" placeholder="https://….workers.dev"></label>
+      <button class="btn" data-acc="guardaConfigBanco">Guardar</button>`);
+  }
+
   // ---------- Acciones ----------
   function leeCatSub() { return { tipo: $('#mTipo').value, categoria: $('#mCat').value, subcategoria: $('#mSub').value }; }
   function recogeRec() {
@@ -1048,6 +1208,65 @@
     nuevo(el) { hNuevo(el.dataset.tipo); },
     importar: hImportar,
     guardaImport: guardaImportacion,
+    configBanco: hConfigBanco,
+    async guardaConfigBanco() {
+      const c = await PB.config();
+      c.appId = $('#ebApp').value.trim(); c.proxy = $('#ebProxy').value.trim(); delete c.errorCors;
+      const f = $('#ebPem').files[0];
+      try {
+        if (f) await PB.guardaClave(await f.text());
+        if (!c.appId) return aviso('Falta el ID de la aplicación');
+        if (!(await PB.hayClave())) return aviso('Falta el archivo .pem');
+        await PB.guardaConfig(c);
+        cierraHoja(); aviso('Configuración guardada'); await bandaBanco(); pinta();
+      } catch (e) { aviso(e.message); }
+    },
+    async vinculaBanco() {
+      abreHoja('<h2>Conectar un banco</h2><div class="vacio">Buscando bancos…</div>');
+      try {
+        S.bancos = await PB.bancos();
+        abreHoja(`<h2>Conectar un banco</h2><div class="sub">Elige tu banco. Te llevará a su página para que des el permiso con tus claves; Prévium no las ve.</div>
+          <label class="campo">Buscar<input id="qBanco" placeholder="BBVA, ING…" autocomplete="off"></label>
+          <div id="lBancos" style="display:flex;flex-direction:column">${pintaBancos('')}</div>`);
+        $('#qBanco').oninput = e => { $('#lBancos').innerHTML = pintaBancos(e.target.value); };
+      } catch (e) {
+        if (e.codigo === 'CORS') { const c = await PB.config(); c.errorCors = true; await PB.guardaConfig(c); }
+        abreHoja(`<h2>Conectar un banco</h2><div class="banda">${esc(e.message)}</div><button class="btn sec" data-acc="cerrarHoja">Cerrar</button>`);
+      }
+    },
+    async eligeBanco(el) {
+      const b = (S.bancos || []).find(x => x.nombre === el.dataset.b);
+      if (!b) return;
+      el.disabled = true; el.textContent = 'Abriendo ' + b.nombre + '…';
+      try { location.href = await PB.iniciaPermiso(b, volverA()); }
+      catch (e) { el.disabled = false; aviso(e.message); }
+    },
+    async renuevaBanco(el) {
+      try {
+        if (!S.bancos) S.bancos = await PB.bancos();
+        const b = S.bancos.find(x => x.nombre === el.dataset.b) || { nombre: el.dataset.b, pais: 'ES', maxDias: 180 };
+        aviso('Abriendo ' + b.nombre + '…');
+        location.href = await PB.iniciaPermiso(b, volverA());
+      } catch (e) { aviso(e.message); }
+    },
+    async cuentasBanco(el) { const c = await PB.config(); const se = c.sesiones.find(x => x.id === el.dataset.id); if (se) hAsignaCuentas(se, false); },
+    async guardaAsignacion(el) {
+      const c = await PB.config(); const se = c.sesiones.find(x => x.id === el.dataset.id); if (!se) return;
+      document.querySelectorAll('.asCta').forEach(s => {
+        const cu = se.cuentas[+s.dataset.i];
+        if (s.value === '__nueva' || s.value === '__ahorro') {
+          const id = 'eb-' + P.normaliza(se.banco).split(' ')[0] + (cu.iban4 ? '-' + cu.iban4 : '-' + uid().slice(-4));
+          if (!cuenta(id)) D.cuentas.push({ id, nombre: se.banco + (cu.iban4 ? ' ···' + cu.iban4 : '') + (s.value === '__ahorro' ? ' (ahorro)' : ''), clase: s.value === '__ahorro' ? 'ahorro' : 'corriente', saldoBase: null, fechaBase: '', orden: D.cuentas.length });
+          cu.cuenta = id;
+        } else cu.cuenta = s.value;
+      });
+      encola('Cuentas', D.cuentas);
+      await PB.guardaConfig(c);
+      cierraHoja(); aviso('Trayendo movimientos…');
+      await sincronizaBanco(true);
+    },
+    async quitaBanco(el) { await PB.quitaSesion(el.dataset.id); aviso('Banco desconectado'); await bandaBanco(); pinta(); },
+    async sincBanco() { aviso('Actualizando…'); await sincronizaBanco(true); pinta(); },
     confirmaNombre(el) {
       const n = S.nuevo; if (!n) return;
       const caja = el.closest('.nuevoNombre');
@@ -1382,7 +1601,13 @@
     S.cfg = await BD.get('cfg') || null;
     D = Object.assign(D, await BD.get('datos') || {});
     cola = await BD.get('cola') || [];
-    history.replaceState({ v: 'inicio', prof: 0 }, '');
+    await bandaBanco();
+    // Vuelta desde la web del banco (?code=…&state=…): se guarda y se limpia la dirección.
+    const u = new URL(location.href);
+    if (u.searchParams.get('state') && (u.searchParams.get('code') || u.searchParams.get('error'))) {
+      try { sessionStorage.setItem('previum-banco-vuelta', JSON.stringify({ code: u.searchParams.get('code'), state: u.searchParams.get('state'), error: u.searchParams.get('error_description') || u.searchParams.get('error') })); } catch (e) {}
+    }
+    history.replaceState({ v: 'inicio', prof: 0 }, '', u.pathname);
     if (!S.cfg || !S.cfg.pinHash) return vBienvenida();
     // Recarga por actualización: se vuelve a donde estabas, sin PIN (solo si fue hace menos de un minuto, en esta misma pestaña).
     let rec = null;
@@ -1390,7 +1615,7 @@
     if (rec && Date.now() - rec.t < 60000) {
       S.bloqueado = false; S.vista = rec.vista || 'inicio';
       if (S.vista !== 'inicio') history.pushState({ v: S.vista, prof: 1 }, '');
-      pinta(); descarga(); aviso('Prévium se ha actualizado a la versión ' + APP_VERSION);
+      pinta(); descarga().then(trasAbrir); aviso('Prévium se ha actualizado a la versión ' + APP_VERSION);
       return;
     }
     vBloqueo();
