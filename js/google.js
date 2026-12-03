@@ -26,6 +26,9 @@
     });
   }
   const tieneToken = () => !!token && Date.now() < caduca - 60000;
+  // La sesión sobrevive a una recarga de la pestaña (p. ej., al actualizarse la app), pero no a cerrarla.
+  try { const g = JSON.parse(sessionStorage.getItem('previum-sesion') || 'null'); if (g && g.caduca > Date.now() + 60000) { token = g.token; caduca = g.caduca; G.email = g.email; } } catch (e) {}
+  function recuerdaSesion() { try { sessionStorage.setItem('previum-sesion', JSON.stringify({ token, caduca, email: G.email })); } catch (e) {} }
 
   // interactivo: true solo cuando la persona ha tocado un botón (si no, el navegador bloquea la ventana de Google).
   async function entra(opc) {
@@ -41,7 +44,7 @@
           if (r.error) return mal(new Error(r.error_description || r.error));
           if (!root.google.accounts.oauth2.hasGrantedAllScopes(r, 'https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/calendar.app.created'))
             return mal(new Error('Hace falta marcar todos los permisos (Drive y Calendar) para que Prévium funcione.'));
-          token = r.access_token; caduca = Date.now() + (r.expires_in || 3600) * 1000; ok(token);
+          token = r.access_token; caduca = Date.now() + (r.expires_in || 3600) * 1000; recuerdaSesion(); ok(token);
         },
         error_callback: e => mal(new Error(e && e.type === 'popup_closed' ? 'Se cerró la ventana de Google' : 'No se pudo abrir la ventana de Google'))
       });
@@ -52,6 +55,7 @@
   function sal() {
     if (token && listo()) try { root.google.accounts.oauth2.revoke(token, () => {}); } catch (e) {}
     token = null; caduca = 0; G.email = null; G.hoja = null;
+    try { sessionStorage.removeItem('previum-sesion'); } catch (e) {}
   }
 
   class SinSesion extends Error { constructor() { super('Toca «Conectar con Google» para seguir'); this.sinSesion = true; } }
@@ -73,6 +77,7 @@
   async function quienSoy() {
     const j = await pide('https://openidconnect.googleapis.com/v1/userinfo');
     G.email = j.email || null;
+    recuerdaSesion();
     return G.email;
   }
 

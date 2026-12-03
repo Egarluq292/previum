@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.0.2';
+  const APP_VERSION = '1.1.0';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -134,6 +134,7 @@
   async function vaciaCola() {
     if (vaciando) return vaciando;
     vaciando = (async () => {
+      if (!PG.G.hoja) await PG.preparaHoja(S.cfg.hoja);
       compacta();
       await persiste();
       while (cola.length) {
@@ -154,6 +155,7 @@
   async function descarga() {
     try {
       if (!PG.tieneToken()) { S.sinSesion = true; return pinta(); }
+      if (!PG.G.hoja) await PG.preparaHoja(S.cfg.hoja);
       if (cola.length) await vaciaCola();
       D = desdeHoja(await PG.todo()); await persiste(); S.sinConexion = false; S.sinSesion = false;
     } catch (e) { if (e.sinSesion) S.sinSesion = true; else S.sinConexion = true; }
@@ -1239,10 +1241,29 @@
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.instalable = e; if (!S.bloqueado) pinta(); });
   window.addEventListener('online', () => { if (!S.bloqueado && cola.length) guarda(); });
 
+  // ---------- Actualización automática, también con la app abierta ----------
+  // Se busca versión nueva al volver a la app y cada 15 minutos. Al llegar, se recarga en cuanto no estés haciendo nada
+  // (sin hojas abiertas, sin importar ni escribir), sin pedir el PIN otra vez y volviendo a la misma pantalla.
+  let actualizacion = false;
+  const ocupado = () => !!S.plan || !$('#hoja').classList.contains('oculto') || (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) || !!vaciando;
+  function aplicaActualizacion() {
+    if (!actualizacion) return;
+    if (ocupado()) return setTimeout(aplicaActualizacion, 3000);
+    actualizacion = false;
+    try { if (!S.bloqueado) sessionStorage.setItem('previum-recarga', JSON.stringify({ t: Date.now(), vista: S.vista })); } catch (e) {}
+    location.reload();
+  }
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-    let recargada = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!recargada && !S.plan) { recargada = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js').then(reg => {
+      const busca = () => reg.update().catch(() => {});
+      setInterval(busca, 15 * 60000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) busca(); });
+    }).catch(() => {});
+    let primera = !navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (primera) { primera = false; return; } // primera instalación: no hace falta recargar
+      actualizacion = true; aplicaActualizacion();
+    });
   }
 
   // ---------- Arranque ----------
@@ -1252,6 +1273,15 @@
     cola = await BD.get('cola') || [];
     history.replaceState({ v: 'inicio', prof: 0 }, '');
     if (!S.cfg || !S.cfg.pinHash) return vBienvenida();
+    // Recarga por actualización: se vuelve a donde estabas, sin PIN (solo si fue hace menos de un minuto, en esta misma pestaña).
+    let rec = null;
+    try { rec = JSON.parse(sessionStorage.getItem('previum-recarga') || 'null'); sessionStorage.removeItem('previum-recarga'); } catch (e) {}
+    if (rec && Date.now() - rec.t < 60000) {
+      S.bloqueado = false; S.vista = rec.vista || 'inicio';
+      if (S.vista !== 'inicio') history.pushState({ v: S.vista, prof: 1 }, '');
+      pinta(); descarga(); aviso('Prévium se ha actualizado a la versión ' + APP_VERSION);
+      return;
+    }
     vBloqueo();
     if (S.cfg.huella) accion('usaHuella');
   })();

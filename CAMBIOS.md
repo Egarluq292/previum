@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.1.0 · 3 de diciembre de 2026
+- La app se actualiza sola, también estando abierta: busca versión nueva al volver a ella y cada 15 minutos, y se recarga cuando no estás haciendo nada, sin pedir el PIN y en la misma pantalla.
+
 ## 1.0.2 · 3 de diciembre de 2026
 - Coches: botón «Añadir o quitar» para gestionar los coches desde su propia pantalla.
 

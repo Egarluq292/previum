@@ -1,5 +1,5 @@
 /* Prévium · service worker: la app abre sin conexión. Los datos van aparte (hoja de Google). */
-const CACHE = 'previum-1.0.2';
+const CACHE = 'previum-1.1.0';
 const ARCHIVOS = [
   './', 'index.html', 'styles.css', 'js/app.js', 'js/importador.js', 'js/google.js', 'js/config.js', 'manifest.webmanifest',
   'iconos/icono-192.png', 'iconos/icono-512.png', 'iconos/icono-maskable-512.png', 'iconos/apple-touch-icon.png', 'iconos/favicon.png',
@@ -7,7 +7,8 @@ const ARCHIVOS = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));
+  // cache: 'reload' para no coger copias viejas de la caché del navegador.
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
