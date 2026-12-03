@@ -2,7 +2,8 @@
 
 ## 1.0.0 · 3 de diciembre de 2026
 Primera versión.
-- Importación de extractos de BBVA (.xlsx) e ING (.xls) sin duplicados; el número de tarjeta no se guarda.
+- Cada persona entra con su cuenta de Google; la app crea sola su hoja en Drive y su calendario «Prévium».
+- Importación de extractos de cualquier banco (Excel o CSV) sin duplicados: BBVA e ING automáticos; otros bancos, eligiendo las columnas una vez. El número de tarjeta no se guarda.
 - Categorías automáticas, reglas aprendidas y detección de traspasos entre cuentas propias y ahorro.
 - Recibos e ingresos fijos detectados a partir del historial (mensuales y de meses concretos, con pagas extra).
 - Inicio: saldo de hoy, previsto a fin de mes con desglose, próximos recibos y buscador.
@@ -10,5 +11,5 @@ Primera versión.
 - Estadísticas por mes y por categoría, comparadas con tu media.
 - Coches: historial de mantenimiento (ITV, revisiones, ruedas…), próximas fechas y gastos del banco sin asignar.
 - Avisos en el calendario «Prévium» y recordatorio semanal para importar.
-- PIN y huella; la clave del servidor se guarda cifrada en el móvil.
+- PIN y huella en cada móvil.
 - App instalable que abre sin conexión; los cambios se envían cuando vuelve la red.

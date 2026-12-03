@@ -91,8 +91,12 @@
   function numero(v) {
     if (typeof v === 'number') return v;
     if (v == null) return NaN;
-    const s = String(v).replace(/[€\s]/g, '');
+    let s = String(v).replace(/[€\s\u00a0]|eur/gi, '').replace(/[\u2212\u2013]/g, '-');
+    if (/^[\d.,]+-$/.test(s)) s = '-' + s.slice(0, -1);
+    if (/^\(.*\)$/.test(s)) s = '-' + s.slice(1, -1);
+    if (!/\d/.test(s)) return NaN;
     if (/,\d{1,2}$/.test(s)) return parseFloat(s.replace(/\./g, '').replace(',', '.'));
+    if (/^[-+]?\d{1,3}(\.\d{3})+$/.test(s)) return parseFloat(s.replace(/\./g, '')); // 1.200 = mil doscientos
     return parseFloat(s.replace(/,/g, ''));
   }
 
@@ -161,11 +165,126 @@
     return { banco: 'ING', cuentaId: id, cuentaNombre: 'ING' + (last4 ? ' ···' + last4 : ''), titular, movs };
   }
 
-  // filas: matriz de celdas (primera hoja). Devuelve el extracto o lanza un error legible.
-  function leeExtracto(filas) {
-    const r = leeBBVA(filas) || leeING(filas);
-    if (!r) throw new Error('No reconozco este archivo. Sube el Excel tal como lo descarga BBVA o ING.');
-    if (!r.movs.length) throw new Error('El archivo no tiene movimientos.');
+  // ---------- Lector universal (cualquier banco) ----------
+  const BANCOS = ['caja rural', 'ruralvia', 'unicaja', 'santander', 'caixabank', 'la caixa', 'sabadell', 'kutxabank', 'abanca', 'openbank',
+    'bankinter', 'ibercaja', 'cajamar', 'cajasur', 'evo', 'revolut', 'n26', 'wizink', 'myinvestor', 'triodos', 'deutsche bank', 'imagin', 'bbva', 'ing'];
+  const PISTAS = {
+    fecha: [/^f\.? ?valor/, /^fecha valor/, /^fecha( de)? (operacion|movimiento)/, /^fecha/, /^f\.? ?oper/, /^date/, /^dia$/],
+    concepto: [/^concepto/, /^descripcion/, /^detalle/, /^movimiento/, /^operacion/, /^observaciones/, /^referencia/, /^description/, /^texto/, /^comercio/, /^beneficiario/],
+    importe: [/^importe/, /^cantidad/, /^amount/, /^euros$/, /^valor$/],
+    cargo: [/^cargo/, /^debe/, /^gasto/, /^salida/, /^reintegro/, /^debito/],
+    abono: [/^abono/, /^haber/, /^ingreso/, /^entrada/, /^credito/],
+    saldo: [/^saldo/, /^disponible/, /^balance/]
+  };
+  function esFecha(v) { return !!fechaISO(v) && (typeof v !== 'number' || (v > 30000 && v < 60000)); }
+  function esNumero(v) { return typeof v === 'number' || (!isNaN(numero(v)) && /^[\s\-\u2212+(]*[\d.,]+[\s)€-]*(eur)?$/i.test(String(v).trim())); }
+
+  // Propone qué columna es cada cosa. Devuelve {h, mapa:{fecha, conceptos:[], importe|cargo+abono, saldo}, cabecera}
+  function detectaColumnas(filas) {
+    let mejor = { h: -1, puntos: 0 };
+    for (let i = 0; i < Math.min(filas.length, 40); i++) {
+      const f = (filas[i] || []).map(c => normaliza(c));
+      let p = 0;
+      ['fecha', 'concepto', 'importe', 'cargo', 'abono', 'saldo'].forEach(k => { if (f.some(c => PISTAS[k].some(re => re.test(c)))) p++; });
+      if (p > mejor.puntos) mejor = { h: i, puntos: p };
+    }
+    const mapa = { fecha: -1, conceptos: [], importe: -1, cargo: -1, abono: -1, saldo: -1 };
+    let h = mejor.puntos >= 2 ? mejor.h : -1;
+    const ancho = Math.max(...filas.slice(0, 60).map(f => (f || []).length), 0);
+    if (h >= 0) {
+      const cab = (filas[h] || []).map(c => normaliza(c));
+      const toma = (k, varias) => {
+        const res = [];
+        for (const re of PISTAS[k]) cab.forEach((c, i) => { if (re.test(c) && !res.includes(i)) res.push(i); });
+        return varias ? res : (res.length ? res[0] : -1);
+      };
+      mapa.fecha = toma('fecha'); mapa.importe = toma('importe'); mapa.cargo = toma('cargo'); mapa.abono = toma('abono'); mapa.saldo = toma('saldo');
+      mapa.conceptos = toma('concepto', true).filter(i => i !== mapa.fecha);
+    }
+    // Lo que falte se deduce mirando los datos.
+    const datos = filas.slice(h + 1, h + 61).filter(f => f && f.some(c => c != null && c !== ''));
+    const prop = (j, fn) => datos.length ? datos.filter(f => f[j] != null && f[j] !== '' && fn(f[j])).length / datos.length : 0;
+    if (mapa.fecha < 0) { let b = 0; for (let j = 0; j < ancho; j++) { const x = prop(j, esFecha); if (x > b && x > 0.6) { b = x; mapa.fecha = j; } } }
+    if (mapa.importe < 0 && mapa.cargo < 0) {
+      const nums = [];
+      for (let j = 0; j < ancho; j++) if (j !== mapa.fecha && j !== mapa.saldo && prop(j, esNumero) > 0.6) nums.push(j);
+      if (nums.length) mapa.importe = nums.find(j => datos.some(f => numero(f[j]) < 0)) ?? nums[0];
+      if (mapa.saldo < 0) mapa.saldo = nums.find(j => j !== mapa.importe) ?? -1;
+    }
+    if (!mapa.conceptos.length) {
+      let b = -1, bj = -1;
+      for (let j = 0; j < ancho; j++) {
+        if ([mapa.fecha, mapa.importe, mapa.cargo, mapa.abono, mapa.saldo].includes(j)) continue;
+        const largo = datos.reduce((s, f) => s + (typeof f[j] === 'string' ? f[j].length : 0), 0);
+        if (largo > b) { b = largo; bj = j; }
+      }
+      if (bj >= 0) mapa.conceptos = [bj];
+    }
+    if (h < 0) h = filas.findIndex(f => f && mapa.fecha >= 0 && esFecha(f[mapa.fecha])) - 1; // puede quedar en -1: sin cabecera
+    const cabecera = (filas[h] || []).map((c, i) => String(c == null || c === '' ? 'Columna ' + (i + 1) : c).trim());
+    while (cabecera.length < ancho) cabecera.push('Columna ' + (cabecera.length + 1));
+    return { h, mapa, cabecera };
+  }
+
+  function leeGenerico(filas, mapaForzado) {
+    const det = detectaColumnas(filas);
+    const mapa = mapaForzado || det.mapa;
+    const h = det.h;
+    if (mapa.fecha < 0 || (mapa.importe < 0 && mapa.cargo < 0 && mapa.abono < 0)) return null;
+    // Banco y número de cuenta: se buscan en las filas de encabezado.
+    const arriba = filas.slice(0, Math.max(h, 0) + (h >= 0 ? 0 : 0)).map(f => (f || []).join(' ')).join(' ');
+    const txt = normaliza(arriba);
+    const banco = BANCOS.find(b => new RegExp('\\b' + b + '\\b').test(txt)) || '';
+    const cta = (String(arriba).match(/(?:ES\d{2}[\s\d]{18,30}|\b\d[\d\s-]{14,30}\d\b)/) || [''])[0].replace(/\D/g, '');
+    const last4 = cta.slice(-4);
+    const movs = [];
+    for (let r = h + 1; r < filas.length; r++) {
+      const f = filas[r] || [];
+      const fecha = fechaISO(f[mapa.fecha]);
+      let imp;
+      if (mapa.importe >= 0) imp = numero(f[mapa.importe]);
+      else {
+        const c = mapa.cargo >= 0 ? numero(f[mapa.cargo]) : NaN, a = mapa.abono >= 0 ? numero(f[mapa.abono]) : NaN;
+        imp = (isNaN(a) ? 0 : Math.abs(a)) - (isNaN(c) ? 0 : Math.abs(c));
+        if (isNaN(a) && isNaN(c)) imp = NaN;
+      }
+      if (!fecha || isNaN(imp) || imp === 0) continue;
+      const textos = (mapa.conceptos || []).map(i => limpiaTarjeta(f[i] == null ? '' : f[i]).replace(/\s+/g, ' ').trim()).filter(Boolean);
+      movs.push({ fecha, fechaContable: fecha, concepto: textos[0] || 'Movimiento', detalle: textos.slice(1).join(' · '), extra: '',
+        importe: Math.round(imp * 100) / 100, saldo: mapa.saldo >= 0 && !isNaN(numero(f[mapa.saldo])) ? numero(f[mapa.saldo]) : null });
+    }
+    const firma = hash(det.cabecera.map(c => normaliza(c)).join('|') + '|' + det.cabecera.length);
+    const nombreBanco = banco ? capitaliza(banco).replace('Bbva', 'BBVA').replace('Ing', 'ING') : 'Cuenta';
+    return { banco: nombreBanco, cuentaId: 'g-' + firma + (last4 ? '-' + last4 : ''), cuentaNombre: nombreBanco + (last4 ? ' ···' + last4 : ''),
+      titular: null, movs, generico: true, firma, mapa, cabecera: det.cabecera };
+  }
+
+  // CSV: separador y codificación detectados, comillas respetadas.
+  function leeCSV(texto) {
+    const lineas = texto.replace(/^\ufeff/, '').split(/\r?\n/);
+    const muestra = lineas.slice(0, 20).join('\n');
+    const sep = [';', '\t', ',', '|'].map(c => [c, (muestra.match(new RegExp(c === '|' ? '\\|' : c, 'g')) || []).length]).sort((a, b) => b[1] - a[1])[0][0];
+    const filas = [];
+    let fila = [], campo = '', comillas = false;
+    for (let i = 0; i < texto.length; i++) {
+      const ch = texto[i];
+      if (comillas) {
+        if (ch === '"') { if (texto[i + 1] === '"') { campo += '"'; i++; } else comillas = false; }
+        else campo += ch;
+      } else if (ch === '"') comillas = true;
+      else if (ch === sep) { fila.push(campo); campo = ''; }
+      else if (ch === '\n') { fila.push(campo.replace(/\r$/, '')); filas.push(fila); fila = []; campo = ''; }
+      else campo += ch;
+    }
+    if (campo || fila.length) { fila.push(campo); filas.push(fila); }
+    return filas.map(f => f.map(c => c.trim()));
+  }
+
+  // filas: matriz de celdas (primera hoja). mapa: columnas elegidas a mano (opcional).
+  function leeExtracto(filas, mapa) {
+    const r = (!mapa && (leeBBVA(filas) || leeING(filas))) || leeGenerico(filas, mapa);
+    if (!r) throw new Error('No encuentro las columnas de fecha e importe. Elige las columnas a mano.');
+    if (!r.movs.length && !r.generico) throw new Error('El archivo no tiene movimientos.');
     // Huella estable de cada movimiento (con número de orden para repetidos idénticos del mismo día).
     const vistos = {};
     r.movs.forEach(m => {
@@ -177,12 +296,14 @@
     });
     return r;
   }
+  // Para el ajuste manual: cabecera y propuesta de columnas.
+  function columnas(filas) { return detectaColumnas(filas); }
 
   // ---------- Categorías ----------
   const R = (re, tipo, cat, sub) => ({ re, tipo, cat, sub });
   const REGLAS = [
     // Traspasos entre cuentas propias y ahorro
-    R(/trp redondeo|trp fin mes|programa tu cuenta|semanales|transferencia emitida periodica|movimiento ing|traspaso (emitido|recibido)|tu ahorro|cuenta naranja/, 'traspaso', 'Traspasos', 'Ahorro'),
+    R(/trp redondeo|trp fin mes|programa tu cuenta|movimiento ing|traspaso (emitido|recibido)|tu ahorro|cuenta naranja/, 'traspaso', 'Traspasos', 'Ahorro'),
     R(/trade republic|myinvestor|indexa|degiro|revolut/, 'traspaso', 'Traspasos', 'Inversión'),
     // Ingresos
     R(/nomina/, 'ingreso', 'Ingresos', 'Nómina'),
@@ -375,6 +496,6 @@
     return claveConcepto(m.nombre || m.concepto).startsWith(normaliza(r.patron).split(' ').slice(0, 2).join(' '));
   }
 
-  const api = { CATEGORIAS, REGLAS, leeExtracto, categoriza, detectaRecurrentes, coincideRecurrente, claveConcepto, normaliza, nombreVisible, limpiaTarjeta, hash, fechaISO };
+  const api = { CATEGORIAS, REGLAS, leeExtracto, leeCSV, columnas, categoriza, detectaRecurrentes, coincideRecurrente, claveConcepto, normaliza, nombreVisible, limpiaTarjeta, hash, fechaISO };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PreviumImport = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -60,20 +60,6 @@
     const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 210000, hash: 'SHA-256' }, k, 256);
     return b64(bits);
   }
-  async function llaveDispositivo() {
-    let k = await BD.get('llave');
-    if (!k) { k = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']); await BD.set('llave', k); }
-    return k;
-  }
-  async function cifra(texto) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await llaveDispositivo(), enc.encode(texto));
-    return { iv: b64(iv), ct: b64(ct) };
-  }
-  async function descifra(o) {
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: deb64(o.iv) }, await llaveDispositivo(), deb64(o.ct));
-    return new TextDecoder().decode(pt);
-  }
   const huellaDisponible = async () => !!(window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
   async function registraHuella() {
     const cred = await navigator.credentials.create({ publicKey: {
@@ -95,15 +81,14 @@
   let cola = [];
 
   // ---------- Servidor ----------
-  async function llamar(accion, datos) {
-    if (!S.cfg || !S.cfg.url || !S.clave) throw new Error('Falta configurar la conexión');
-    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 60000);
-    try {
-      const r = await fetch(S.cfg.url, { method: 'POST', body: JSON.stringify({ clave: S.clave, accion, datos }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctrl.signal, redirect: 'follow' });
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.error || 'Error del servidor');
-      return j;
-    } finally { clearTimeout(t); }
+  const PG = window.PreviumGoogle;
+  const vehiculos = () => (D.config.vehiculos || []).filter(Boolean);
+  // Abre sesión con Google (solo tras un toque) y prepara la hoja de esta persona.
+  async function conecta(opc) {
+    await PG.entra(Object.assign({ email: S.cfg && S.cfg.email }, opc || {}));
+    if (!PG.G.email) await PG.quienSoy();
+    await PG.preparaHoja(S.cfg && S.cfg.hoja);
+    S.sinSesion = false;
   }
 
   // Datos de la hoja (todo texto) a objetos de la app.
@@ -154,20 +139,24 @@
       while (cola.length) {
         const op = cola[0];
         if (op.accion === 'guardar') {
-          for (let i = 0; i < op.filas.length; i += 400) await llamar('guardar', { hoja: op.hoja, filas: op.filas.slice(i, i + 400) });
-        } else await llamar('borrar', { hoja: op.hoja, ids: op.ids });
+          await PG.guardar(op.hoja, op.filas);
+        } else await PG.borrar(op.hoja, op.ids);
         cola.shift(); await BD.set('cola', cola);
       }
     })();
-    try { await vaciando; S.sinConexion = false; } catch (e) { S.sinConexion = true; throw e; } finally { vaciando = null; pinta(); }
+    try { await vaciando; S.sinConexion = false; } catch (e) { if (e.sinSesion) S.sinSesion = true; else S.sinConexion = true; throw e; } finally { vaciando = null; pinta(); }
   }
-  async function guarda() { try { await vaciaCola(); } catch (e) { console.warn('Prévium: envío pendiente', e); aviso('Sin conexión: los cambios se enviarán más tarde'); } programaCalendario(); }
+  async function guarda() {
+    if (!PG.tieneToken()) { S.sinSesion = true; await persiste(); pinta(); return; }
+    try { await vaciaCola(); } catch (e) { console.warn('Prévium: envío pendiente', e); aviso(e.sinSesion ? 'Guardado en el móvil: conecta con Google para subirlo' : 'Sin conexión: los cambios se enviarán más tarde'); }
+    programaCalendario();
+  }
   async function descarga() {
     try {
+      if (!PG.tieneToken()) { S.sinSesion = true; return pinta(); }
       if (cola.length) await vaciaCola();
-      const r = await llamar('todo');
-      D = desdeHoja(r.datos); await persiste(); S.sinConexion = false;
-    } catch (e) { S.sinConexion = true; }
+      D = desdeHoja(await PG.todo()); await persiste(); S.sinConexion = false; S.sinSesion = false;
+    } catch (e) { if (e.sinSesion) S.sinSesion = true; else S.sinConexion = true; }
     pinta();
   }
 
@@ -261,7 +250,10 @@
   // ---------- Calendario (con retardo para agrupar cambios) ----------
   let tCal = null;
   function programaCalendario() { clearTimeout(tCal); tCal = setTimeout(sincronizaCalendario, 4000); }
-  async function sincronizaCalendario(forzar) {
+  // Una sincronización cada vez: si llega otra mientras tanto, espera a que acabe la anterior (evita avisos duplicados).
+  let calEnCurso = Promise.resolve();
+  function sincronizaCalendario(forzar) { const p = calEnCurso.then(() => sincronizaCalendarioYa(forzar)); calEnCurso = p.catch(() => {}); return p; }
+  async function sincronizaCalendarioYa(forzar) {
     const h = hoy();
     const eventos = ocurrencias(h, sumaDias(h, 120)).filter(o => o.r.tipo === 'gasto' && !o.pago).map(o => ({
       clave: o.clave, fecha: o.fecha,
@@ -271,7 +263,13 @@
     const datos = { eventos, importar: D.config.avisoImportar === false ? null : { dia: 'MONDAY', hora: 18 } };
     const firma = JSON.stringify(datos);
     if (!forzar && firma === (await BD.get('firmaCal'))) return;
-    try { const r = await llamar('calendario', datos); await BD.set('firmaCal', firma); if (forzar) aviso('Calendario actualizado: ' + r.creados + ' avisos'); }
+    if (!PG.tieneToken()) return;
+    try {
+      const id = await PG.calendario(D.config.calendarioId);
+      if (id !== D.config.calendarioId) { guardaConfig('calendarioId', id); vaciaCola().catch(() => {}); }
+      const r = await PG.sincronizaCalendario(id, datos.eventos, datos.importar);
+      await BD.set('firmaCal', firma); if (forzar) aviso('Calendario al día: ' + r.creados + ' avisos nuevos');
+    }
     catch (e) { if (forzar) aviso('No se pudo actualizar el calendario: ' + e.message); }
   }
 
@@ -322,6 +320,7 @@
     if (S.vista === 'buscar') { const i = $('#q'); if (i && S.enfocaBusca) { i.focus(); S.enfocaBusca = false; } }
   }
   function bandaConexion() {
+    if (S.sinSesion) return `<div class="banda"><span>Sin conectar con Google${cola.length ? ': ' + cola.length + ' cambio(s) guardados solo en el móvil' : ''}</span><button class="mini on" data-acc="conectar">Conectar</button></div>`;
     return S.sinConexion ? `<div class="banda"><span>${cola.length ? 'Sin conexión: ' + cola.length + ' cambio(s) por enviar' : 'Sin conexión con tu hoja de Google'}</span><button class="mini" data-acc="reintentar">Reintentar</button></div>` : '';
   }
 
@@ -487,7 +486,11 @@
   }
 
   function vCoches() {
-    const veh = D.config.vehiculos && D.config.vehiculos.length ? D.config.vehiculos : ['Kadjar', 'Focus'];
+    const veh = vehiculos();
+    if (!veh.length) return `<div class="cab"><h1>Coches</h1></div><div class="pagina"><section class="tarjeta" style="display:flex;flex-direction:column;gap:12px">
+      <h2 style="font-size:17px">Tus coches</h2><div class="sub">Escribe sus nombres para llevar su historial (ITV, revisiones, ruedas…) y ver lo próximo de cada uno.</div>
+      <label class="campo">Nombres, separados por comas<input id="vehiculos" placeholder="Ej.: Golf, Clio"></label>
+      <button class="btn" data-acc="guardaVehiculos">Guardar</button></section></div>`;
     const v = veh.includes(S.coche) ? S.coche : veh[0];
     const h = hoy();
     const hist = D.mant.filter(m => m.vehiculo === v).sort((a, b) => a.fecha < b.fecha ? 1 : -1);
@@ -559,7 +562,7 @@
   }
 
   function vAjustes() {
-    const veh = (D.config.vehiculos && D.config.vehiculos.length ? D.config.vehiculos : ['Kadjar', 'Focus']).join(', ');
+    const veh = vehiculos().join(', ');
     const cuentas = D.cuentas.slice().sort((a, b) => a.orden - b.orden);
     return `<div class="cab"><button class="redondo" data-acc="atras" aria-label="Volver">${ICO.atras}</button><h1>Ajustes</h1></div>
     <div class="pagina">
@@ -585,10 +588,11 @@
         <button class="btn sec" data-acc="bloquear">Bloquear ahora</button>
       </section>
       <section class="tarjeta" style="display:flex;flex-direction:column;gap:10px"><h2 style="font-size:17px">Conexión y datos</h2>
-        <div class="sub">Tus datos se guardan en tu hoja de Google; el móvil guarda una copia para ir rápido y funcionar sin conexión.</div>
+        <div class="sub">Cuenta: ${esc(S.cfg.email || '')}. Tus datos están en la hoja «Prévium datos» de tu Drive; el móvil guarda una copia para ir rápido y funcionar sin conexión.</div>
+        ${S.cfg.hoja ? `<a class="btn sec" href="https://docs.google.com/spreadsheets/d/${esc(S.cfg.hoja)}" target="_blank" rel="noopener">Abrir mi hoja</a>` : ''}
         <button class="btn sec" data-acc="recargar">Recargar desde la hoja</button>
         <button class="btn sec" data-acc="copia">Descargar copia de seguridad</button>
-        <button class="btn sec" data-acc="conexion">Cambiar la URL o la clave</button>
+        <button class="btn peligro" data-acc="salir">Cerrar sesión en este móvil</button>
       </section>
       <div class="sub" style="text-align:center">Prévium ${APP_VERSION}</div>
     </div>`;
@@ -596,31 +600,34 @@
 
   // ---------- Bloqueo y primera configuración ----------
   function vBienvenida() {
+    const sinId = !PG.configurado();
     $('#raiz').innerHTML = `<div class="bloqueo"><img src="iconos/icono-192.png" alt=""><div class="tit-app">Prévium</div>
-      <form class="inicio-cfg" id="fCfg">
-        <div class="sub" style="text-align:center">Conecta la app con tu hoja de Google (lo explica el archivo LEEME del repositorio).</div>
-        <label class="campo">URL de la aplicación web<input name="url" type="url" required placeholder="https://script.google.com/macros/s/…/exec" value="${esc(S.cfg && S.cfg.url || '')}"></label>
-        <label class="campo">Clave<input name="clave" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-        <label class="campo">Crea un PIN (4 a 6 cifras)<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,6}" required></label>
+      <div class="inicio-cfg">
+        <div class="sub" style="text-align:center">Previsión de recibos y economía familiar. Entra con tu cuenta de Google: Prévium crea en tu Drive una hoja para tus datos y en tu Google Calendar un calendario para los avisos. Solo tú los ves.</div>
+        ${sinId ? '<div class="banda">Falta configurar el ID de cliente de Google (lo explica LEEME.md).</div>'
+          : '<button class="btn" data-acc="entrarGoogle">Entrar con Google</button>'}
+        <div class="sub" style="text-align:center;font-size:11px">La primera vez Google puede avisar de que la app no está verificada: pulsa «Configuración avanzada» y «Ir a Prévium».</div>
+      </div></div>`;
+  }
+  function vCreaPin() {
+    $('#raiz').innerHTML = `<div class="bloqueo"><img src="iconos/icono-192.png" alt=""><div class="tit-app">Prévium</div>
+      <form class="inicio-cfg" id="fPin">
+        <div class="sub" style="text-align:center">Conectado como ${esc(PG.G.email || '')}. Crea un PIN para abrir la app en este móvil.</div>
+        <label class="campo">PIN (4 a 6 cifras)<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,6}" required autofocus></label>
         <label class="campo">Repite el PIN<input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4,6}" required></label>
-        <button class="btn" type="submit">Conectar</button>
+        <button class="btn" type="submit">Empezar</button>
       </form></div>`;
-    $('#fCfg').onsubmit = async e => {
+    $('#fPin').onsubmit = async e => {
       e.preventDefault();
-      const f = new FormData(e.target), url = f.get('url').trim(), clave = f.get('clave').trim(), pin = f.get('pin'), pin2 = f.get('pin2');
+      const f = new FormData(e.target), pin = f.get('pin'), pin2 = f.get('pin2');
       if (pin !== pin2) return aviso('Los PIN no coinciden');
-      if (!/^https:\/\/script\.google\.com\//.test(url)) return aviso('La URL debe empezar por https://script.google.com/');
-      const btn = e.target.querySelector('button'); btn.disabled = true; btn.textContent = 'Comprobando…';
-      try {
-        S.cfg = { url }; S.clave = clave;
-        await llamar('hola');
-        const salt = crypto.getRandomValues(new Uint8Array(16));
-        S.cfg = { url, claveCif: await cifra(clave), pinSalt: b64(salt), pinHash: await hashPin(pin, salt), pinLen: pin.length, huella: null };
-        await BD.set('cfg', S.cfg);
-        S.bloqueado = false;
-        await descarga();
-        if (await huellaDisponible()) setTimeout(() => abreHoja(`<h2>¿Entrar con huella?</h2><div class="sub">Así no tendrás que escribir el PIN cada vez. El PIN seguirá valiendo.</div><button class="btn" data-acc="ponHuella">Activar la huella</button><button class="btn sec" data-acc="cerrarHoja">Ahora no</button>`), 400);
-      } catch (err) { S.cfg = null; S.clave = null; btn.disabled = false; btn.textContent = 'Conectar'; aviso('No conecta: ' + err.message); }
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      S.cfg = { email: PG.G.email, hoja: PG.G.hoja, pinSalt: b64(salt), pinHash: await hashPin(pin, salt), pinLen: pin.length, huella: null };
+      await BD.set('cfg', S.cfg);
+      S.bloqueado = false; S.vista = 'inicio';
+      $('#raiz').innerHTML = '';
+      await descarga();
+      if (await huellaDisponible()) setTimeout(() => abreHoja(`<h2>¿Entrar con huella?</h2><div class="sub">Así no tendrás que escribir el PIN cada vez. El PIN seguirá valiendo.</div><button class="btn" data-acc="ponHuella">Activar la huella</button><button class="btn sec" data-acc="cerrarHoja">Ahora no</button>`), 400);
     };
   }
   function vBloqueo() {
@@ -633,10 +640,12 @@
         <button data-acc="tecla" data-d="0">0</button><button data-acc="tecla" data-d="borra" aria-label="Borrar">⌫</button></div></div>`;
   }
   async function desbloquea() {
-    S.clave = await descifra(S.cfg.claveCif);
     S.bloqueado = false; S.pin = ''; S.intentos = 0;
     $('#raiz').innerHTML = '';
-    pinta(); descarga();
+    pinta();
+    // Aún dentro del toque: se reabre la sesión de Google (si el navegador lo bloquea, queda el botón «Conectar»).
+    if (!PG.tieneToken()) { try { await conecta(); } catch (e) { S.sinSesion = true; } }
+    descarga();
   }
   async function pulsaTecla(d) {
     if (S.espera) return;
@@ -651,7 +660,7 @@
       vBloqueo(); aviso('PIN incorrecto');
     }
   }
-  function bloquea() { S.bloqueado = true; S.clave = null; S.pin = ''; cierraHoja(true); pinta(); vBloqueo(); if (S.cfg.huella) setTimeout(() => accion('usaHuella'), 300); }
+  function bloquea() { S.bloqueado = true; S.pin = ''; cierraHoja(true); pinta(); vBloqueo(); if (S.cfg.huella) setTimeout(() => accion('usaHuella'), 300); }
 
   // ---------- Hoja inferior ----------
   function abreHoja(html) {
@@ -709,7 +718,7 @@
   function hRecurrente(r, ym) {
     const nuevo = !r;
     r = r || { id: '', nombre: '', tipo: 'gasto', categoria: 'Hogar', subcategoria: 'Otros', cuenta: '', frecuencia: 'mensual', meses: [], dia: 1, importe: 0, importesMes: {}, estimado: false, patron: '', avisoDias: 0, vehiculo: '', activo: true, ajustes: {} };
-    const veh = D.config.vehiculos && D.config.vehiculos.length ? D.config.vehiculos : ['Kadjar', 'Focus'];
+    const veh = vehiculos();
     const o = ym ? ocurrencias(ym + '-01', ym + '-31').find(x => x.r.id === r.id) : null;
     S.edRec = JSON.parse(JSON.stringify(r));
     abreHoja(`<h2>${nuevo ? 'Nuevo recibo o ingreso fijo' : esc(r.nombre)}</h2>
@@ -717,7 +726,7 @@
         <div class="t-cab"><h2 style="font-size:15px">${esc(nombreMes(ym))} ${ym.slice(0, 4)}</h2><span class="sub ${o.pago ? 'ok' : o.estimado ? 'aviso' : ''}">${o.pago ? 'Pagado el ' + fechaCorta(o.pago.fecha) : o.estimado ? 'Estimado' : 'Previsto el ' + fechaCorta(o.fecha)}</span></div>
         ${o.pago ? `<div>${euros(o.pago.importe)}</div>` : `<div class="dos" style="align-items:end"><label class="campo">Importe de este mes<input id="rMesImp" inputmode="decimal" value="${String(o.importe.toFixed(2)).replace('.', ',')}"></label><button class="btn" data-acc="confirmaMes" data-id="${esc(r.id)}" data-ym="${ym}">Confirmar</button></div>`}
       </section>` : ''}
-      <label class="campo">Nombre<input id="rNom" value="${esc(r.nombre)}" placeholder="Ej.: Seguro del Kadjar"></label>
+      <label class="campo">Nombre<input id="rNom" value="${esc(r.nombre)}" placeholder="Ej.: Seguro del coche"></label>
       <div class="seg" role="group" aria-label="Tipo">${['gasto', 'ingreso'].map(t => `<button type="button" class="${r.tipo === t ? 'on' : ''}" data-acc="recCampo" data-c="tipo" data-v="${t}">${t === 'gasto' ? 'Gasto' : 'Ingreso'}</button>`).join('')}</div>
       <div class="dos"><label class="campo">Categoría<select id="mCat">${opcionesCat(r.tipo, r.categoria)}</select></label>
       <label class="campo">Subcategoría<select id="mSub">${opcionesSub(r.tipo, r.categoria, r.subcategoria)}</select></label></div>
@@ -764,8 +773,9 @@
   }
 
   function hMantenimiento(m, movId) {
-    const veh = D.config.vehiculos && D.config.vehiculos.length ? D.config.vehiculos : ['Kadjar', 'Focus'];
+    const veh = vehiculos();
     const mov = movId ? D.movs.find(x => x.id === movId) : null;
+    if (!veh.length) { navega('coches'); return aviso('Primero escribe el nombre de tus coches'); }
     m = m || { id: '', vehiculo: S.coche || veh[0], fecha: mov ? mov.fecha : hoy(), tipo: mov && mov.subcategoria === 'ITV' ? 'ITV' : 'Revisión', km: '', taller: mov ? mov.nombre : '', importe: mov ? Math.abs(mov.importe) : '', nota: mov ? mov.nota : '', proxima: '', movimiento: movId || '' };
     abreHoja(`<h2>${m.id ? 'Mantenimiento' : 'Añadir mantenimiento'}</h2>
       <div class="seg" role="group" aria-label="Coche">${veh.map(v => `<button type="button" class="${m.vehiculo === v ? 'on' : ''}" data-acc="mantVeh" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div>
@@ -824,7 +834,7 @@
   }
   function hImportar() {
     abreHoja(`<h2>Importar extractos</h2>
-      <div class="sub">Sube los Excel tal como los descargas de BBVA e ING (puedes elegir varios a la vez). Lo que ya estaba no se duplica, y el número de tarjeta no se guarda nunca.</div>
+      <div class="sub">Sube los archivos de movimientos tal como los descargas de tu banco, en Excel o CSV (puedes elegir varios a la vez). Lo que ya estaba no se duplica, y el número de tarjeta no se guarda nunca.</div>
       <label class="btn" style="cursor:pointer">${ICO.importar} Elegir archivos<input id="fArch" type="file" accept=".xls,.xlsx,.csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple class="sr"></label>
       <div id="impRes"></div>`);
     $('#fArch').onchange = async e => {
@@ -832,24 +842,50 @@
       if (!files.length) return;
       $('#impRes').innerHTML = '<div class="vacio">Leyendo…</div>';
       try {
-        const X = await lectorExcel();
         const lecturas = [];
         for (const f of files) {
-          const wb = X.read(new Uint8Array(await f.arrayBuffer()), { type: 'array', cellDates: false });
-          const filas = X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
-          try { lecturas.push(Object.assign(P.leeExtracto(filas), { archivo: f.name })); }
-          catch (err) { lecturas.push({ archivo: f.name, error: err.message }); }
+          let filas;
+          try { filas = await leeArchivo(f); } catch (err) { lecturas.push({ archivo: f.name, error: 'No se puede leer este archivo: ' + err.message }); continue; }
+          lecturas.push(leeConFormato(filas, f.name));
         }
+        S.lecturas = lecturas;
         preparaImportacion(lecturas);
       } catch (err) { $('#impRes').innerHTML = `<div class="banda">${esc(err.message)}</div>`; }
     };
+  }
+  async function leeArchivo(f) {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    const esTexto = /\.(csv|txt)$/i.test(f.name) || /^text\//.test(f.type);
+    if (esTexto) {
+      let t = new TextDecoder('utf-8').decode(buf);
+      if (t.includes('\ufffd')) t = new TextDecoder('windows-1252').decode(buf);
+      return P.leeCSV(t);
+    }
+    const X = await lectorExcel();
+    const wb = X.read(buf, { type: 'array', cellDates: false, raw: true });
+    return X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
+  }
+  // Usa las columnas que el usuario eligió para este formato, si ya lo hizo antes.
+  function leeConFormato(filas, archivo, mapaManual) {
+    let r;
+    try {
+      const det = P.columnas(filas);
+      const firmaCab = P.hash(det.cabecera.map(c => P.normaliza(c)).join('|') + '|' + det.cabecera.length);
+      const guardado = (D.config.formatos || {})[firmaCab];
+      r = P.leeExtracto(filas, mapaManual || (guardado && guardado.mapa) || undefined);
+      if (guardado && guardado.cuenta && r.generico) { r.cuentaId = guardado.cuenta; r.movs.forEach(m => { m.cuenta = guardado.cuenta; }); }
+    } catch (err) {
+      const det = P.columnas(filas);
+      r = { error: err.message, generico: true, mapa: det.mapa, cabecera: det.cabecera, movs: [] };
+    }
+    return Object.assign(r, { archivo, filas });
   }
   function preparaImportacion(lecturas) {
     const ids = new Set(D.movs.map(m => m.id));
     const provisionales = D.movs.filter(m => m.estado === 'provisional');
     const usados = new Set();
     const plan = { nuevos: [], unidos: [], cuentasNuevas: [], saldos: {}, titulares: [] };
-    lecturas.filter(l => !l.error).forEach(l => {
+    lecturas.filter(l => !l.error && l.movs.length).forEach(l => {
       if (l.titular && !(D.config.titulares || []).includes(l.titular)) plan.titulares.push(l.titular);
       if (!cuenta(l.cuentaId) && !plan.cuentasNuevas.some(c => c.id === l.cuentaId)) plan.cuentasNuevas.push({ id: l.cuentaId, nombre: l.cuentaNombre, clase: 'corriente', saldoBase: null, fechaBase: '', orden: D.cuentas.length + plan.cuentasNuevas.length });
       // Saldo del extracto (BBVA lo trae): el del movimiento más reciente, primera fila de ese día.
@@ -877,10 +913,21 @@
     S.plan = plan;
     const falta = plan.cuentasNuevas.concat(D.cuentas).filter(c => c.saldoBase == null && !plan.saldos[c.id] && c.clase !== 'ahorro');
     const rango = l => { const f = l.movs.map(m => m.fecha).sort(); return fechaCorta(f[0]) + ' ' + f[0].slice(0, 4) + ' – ' + fechaCorta(f[f.length - 1]) + ' ' + f[f.length - 1].slice(0, 4); };
+    const selCol = (i, campo, v, vacio) => `<label class="campo">${campo}<select class="mapCol" data-i="${i}" data-c="${campo}">${vacio ? '<option value="-1">—</option>' : ''}${lecturas[i].cabecera.map((c, k) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>`;
     $('#impRes').innerHTML = `<section class="tarjeta lista" style="background:#1A1E20">
-      ${lecturas.map(l => l.error ? `<div class="fila"><span class="cuerpo"><span class="tit">${esc(l.archivo)}</span><span class="sub aviso" style="display:block">${esc(l.error)}</span></span></div>`
-        : `<div class="fila"><span class="cuerpo"><span class="tit">${esc(l.cuentaNombre)}</span><span class="sub" style="display:block">${rango(l)} · ${l.repetidos} ya estaban</span></span><span class="imp pos">${l.nuevos} nuevos</span></div>`).join('')}
+      ${lecturas.map(l => l.error && !l.cabecera ? `<div class="fila"><span class="cuerpo"><span class="tit">${esc(l.archivo)}</span><span class="sub aviso" style="display:block">${esc(l.error)}</span></span></div>`
+        : (l.error || !l.movs.length) ? `<div class="fila"><span class="cuerpo"><span class="tit">${esc(l.archivo)}</span><span class="sub aviso" style="display:block">${esc(l.error || 'No salen movimientos con estas columnas')}: elige las columnas abajo.</span></span></div>`
+        : `<div class="fila"><span class="cuerpo"><span class="tit">${esc((cuenta(l.cuentaId) || {}).nombre || l.cuentaNombre)}</span><span class="sub" style="display:block">${rango(l)} · ${l.repetidos} ya estaban</span></span><span class="imp pos">${l.nuevos} nuevos</span></div>`).join('')}
       </section>
+      ${lecturas.map((l, i) => l.generico && l.cabecera ? `<section class="tarjeta" style="background:#1A1E20;display:flex;flex-direction:column;gap:10px">
+        <div class="t-cab"><h2 style="font-size:15px">${esc(l.archivo)}</h2></div>
+        <div class="sub">Banco sin formato conocido: comprueba qué columna es cada cosa. Prévium lo recordará para la próxima vez.</div>
+        ${!cuenta(l.cuentaId) && l.movs.length ? `<label class="campo">Nombre de esta cuenta<input class="impNomCta" data-id="${esc(l.cuentaId)}" value="${esc(l.cuentaNombre === 'Cuenta' ? '' : l.cuentaNombre)}" placeholder="Ej.: Caja Rural"></label>` : ''}
+        <div class="dos">${selCol(i, 'Fecha', l.mapa.fecha)}${selCol(i, 'Concepto', (l.mapa.conceptos || [])[0])}</div>
+        <div class="dos">${l.mapa.importe >= 0 || (l.mapa.cargo < 0 && l.mapa.abono < 0) ? selCol(i, 'Importe', l.mapa.importe, true) + selCol(i, 'Saldo', l.mapa.saldo, true) : selCol(i, 'Cargo', l.mapa.cargo, true) + selCol(i, 'Abono', l.mapa.abono, true)}</div>
+        <div class="fila-btns"><button class="mini" data-acc="cambiaModo" data-i="${i}">${l.mapa.importe >= 0 || (l.mapa.cargo < 0 && l.mapa.abono < 0) ? 'Mi banco separa cargos y abonos' : 'Mi banco usa una sola columna de importe'}</button></div>
+        ${l.movs.length ? `<div class="sub">Ejemplo: ${esc(fechaCorta(l.movs[0].fecha))} · ${esc(l.movs[0].nombre)} · ${euros(l.movs[0].importe, true)}</div>` : ''}
+      </section>` : '').join('')}
       ${plan.unidos.length ? `<div class="sub ok">${plan.unidos.length} apunte(s) tuyos se unen con su movimiento del banco.</div>` : ''}
       ${falta.map(c => `<label class="campo">Saldo actual de ${esc(c.nombre)} (este banco no lo trae en el archivo)<input class="impSaldo" data-id="${esc(c.id)}" inputmode="decimal" placeholder="Opcional: ponlo ahora o luego en Ajustes"></label>`).join('')}
       ${plan.nuevos.length ? `<button class="btn" data-acc="guardaImport">Guardar ${plan.nuevos.length} movimientos</button>` : '<div class="vacio">No hay nada nuevo que guardar.</div>'}`;
@@ -888,7 +935,12 @@
   async function guardaImportacion() {
     const plan = S.plan; if (!plan) return;
     const btn = document.querySelector('[data-acc="guardaImport"]'); if (btn) { btn.disabled = true; btn.textContent = 'Guardando…'; }
+    document.querySelectorAll('.impNomCta').forEach(i => { const c = plan.cuentasNuevas.find(x => x.id === i.dataset.id); if (c && i.value.trim()) c.nombre = i.value.trim(); });
     plan.cuentasNuevas.forEach(c => D.cuentas.push(c));
+    const formatos = Object.assign({}, D.config.formatos || {});
+    let nuevosFormatos = false;
+    (S.lecturas || []).filter(l => l.generico && l.movs.length).forEach(l => { formatos[l.firma] = { mapa: l.mapa, cuenta: l.cuentaId }; nuevosFormatos = true; });
+    if (nuevosFormatos) guardaConfig('formatos', formatos);
     Object.keys(plan.saldos).forEach(id => Object.assign(cuenta(id), plan.saldos[id]));
     document.querySelectorAll('.impSaldo').forEach(i => { if (i.value.trim()) Object.assign(cuenta(i.dataset.id), { saldoBase: num(i.value), fechaBase: hoy() }); });
     if (plan.titulares.length) guardaConfig('titulares', (D.config.titulares || []).concat(plan.titulares));
@@ -943,6 +995,15 @@
     nuevo(el) { hNuevo(el.dataset.tipo); },
     importar: hImportar,
     guardaImport: guardaImportacion,
+    cambiaModo(el) {
+      const i = +el.dataset.i, l = S.lecturas[i];
+      const m = JSON.parse(JSON.stringify(l.mapa));
+      if (m.importe >= 0 || (m.cargo < 0 && m.abono < 0)) { m.cargo = m.importe; m.importe = -1; m.abono = -1; }
+      else { m.importe = m.cargo >= 0 ? m.cargo : m.abono; m.cargo = -1; m.abono = -1; }
+      S.lecturas[i] = leeConFormato(l.filas, l.archivo, m);
+      if (!S.lecturas[i].mapa) S.lecturas[i].mapa = m;
+      preparaImportacion(S.lecturas);
+    },
     sugerencias: hSugerencias,
     instalar() { if (S.instalable) { S.instalable.prompt(); S.instalable = null; } },
     noInstalar() { D.config._sinInstalar = true; persiste(); pinta(); },
@@ -1084,13 +1145,27 @@
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'previum-copia-' + hoy() + '.json'; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     },
-    conexion() { abreHoja(`<h2>Conexión</h2><label class="campo">URL de la aplicación web<input id="xUrl" value="${esc(S.cfg.url)}"></label><label class="campo">Clave nueva (déjala vacía para no cambiarla)<input id="xClave" autocomplete="off" autocapitalize="off" spellcheck="false"></label><button class="btn" data-acc="guardaConexion">Probar y guardar</button>`); },
-    async guardaConexion() {
-      const url = $('#xUrl').value.trim(), nueva = $('#xClave').value.trim();
-      const antes = { url: S.cfg.url, clave: S.clave };
-      S.cfg.url = url; if (nueva) S.clave = nueva;
-      try { await llamar('hola'); if (nueva) S.cfg.claveCif = await cifra(nueva); await BD.set('cfg', S.cfg); cierraHoja(); aviso('Conexión guardada'); descarga(); }
-      catch (e) { S.cfg.url = antes.url; S.clave = antes.clave; aviso('No conecta: ' + e.message); }
+    async conectar(el) {
+      if (el && el.disabled) return;
+      try { await conecta(); aviso('Conectado'); await descarga(); guarda(); }
+      catch (e) { aviso(e.message); }
+    },
+    async entrarGoogle(el) {
+      el.disabled = true; el.textContent = 'Conectando…';
+      try {
+        await PG.entra({ elegir: true });
+        await PG.quienSoy();
+        await PG.preparaHoja(null);
+        vCreaPin();
+      } catch (e) { el.disabled = false; el.textContent = 'Entrar con Google'; aviso(e.message); }
+    },
+    salir() {
+      abreHoja(`<h2>¿Cerrar sesión?</h2><div class="sub">Se borra la copia de este móvil y el PIN. Tus datos siguen en tu hoja de Google: al volver a entrar con tu cuenta, aparecen otra vez.${cola.length ? '<br><span class="aviso">Hay ' + cola.length + ' cambio(s) sin subir que se perderán.</span>' : ''}</div><button class="btn peligro" data-acc="salirYa">Cerrar sesión</button><button class="btn sec" data-acc="cerrarHoja">Cancelar</button>`);
+    },
+    async salirYa() {
+      PG.sal();
+      await BD.del('cfg'); await BD.del('datos'); await BD.del('cola'); await BD.del('firmaCal');
+      location.reload();
     },
     cambiaPin() { abreHoja(`<h2>Cambiar el PIN</h2><label class="campo">PIN nuevo (4 a 6 cifras)<input id="p1" type="password" inputmode="numeric"></label><label class="campo">Repítelo<input id="p2" type="password" inputmode="numeric"></label><button class="btn" data-acc="guardaPin">Guardar</button>`); },
     async guardaPin() {
@@ -1120,6 +1195,15 @@
   });
   document.addEventListener('change', e => {
     if (e.target.id === 'mCat') $('#mSub').innerHTML = opcionesSub($('#mTipo').value, e.target.value);
+    if (e.target.classList.contains('mapCol')) {
+      const i = +e.target.dataset.i, l = S.lecturas[i], v = +e.target.value;
+      const m = Object.assign({ fecha: -1, conceptos: [], importe: -1, cargo: -1, abono: -1, saldo: -1 }, JSON.parse(JSON.stringify(l.mapa)));
+      const campo = { Fecha: 'fecha', Importe: 'importe', Saldo: 'saldo', Cargo: 'cargo', Abono: 'abono' }[e.target.dataset.c];
+      if (campo) m[campo] = v; else m.conceptos = [v].concat((m.conceptos || []).filter(x => x !== v).slice(0, 1));
+      S.lecturas[i] = leeConFormato(l.filas, l.archivo, m);
+      if (!S.lecturas[i].mapa) S.lecturas[i].mapa = m;
+      preparaImportacion(S.lecturas);
+    }
     if (e.target.classList.contains('sCat')) { const s = document.querySelector('.sSub[data-i="' + e.target.dataset.i + '"]'); s.innerHTML = opcionesSub('gasto', e.target.value); }
   });
   let tBusca;
@@ -1161,7 +1245,7 @@
     D = Object.assign(D, await BD.get('datos') || {});
     cola = await BD.get('cola') || [];
     history.replaceState({ v: 'inicio', prof: 0 }, '');
-    if (!S.cfg || !S.cfg.claveCif) return vBienvenida();
+    if (!S.cfg || !S.cfg.pinHash) return vBienvenida();
     vBloqueo();
     if (S.cfg.huella) accion('usaHuella');
   })();
