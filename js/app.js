@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.11';
+  const APP_VERSION = '1.6.0';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -150,11 +150,13 @@
     try { await vaciando; S.sinConexion = false; } catch (e) { if (e.sinSesion) S.sinSesion = true; else S.sinConexion = true; throw e; } finally { vaciando = null; pinta(); }
   }
   async function guarda() {
+    if (S.demo) return;
     if (!PG.tieneToken()) { S.sinSesion = true; await persiste(); pinta(); return; }
     try { await vaciaCola(); } catch (e) { console.warn('Prévium: envío pendiente', e); aviso(e.sinSesion ? 'Guardado en el móvil: conecta con Google para subirlo' : 'Sin conexión: los cambios se enviarán más tarde'); }
     programaCalendario();
   }
   async function descarga() {
+    if (S.demo) return pinta();
     try {
       if (!PG.tieneToken()) { S.sinSesion = true; return pinta(); }
       if (!PG.G.hoja) await PG.preparaHoja(S.cfg.hoja);
@@ -355,7 +357,7 @@
 
   // ---------- Calendario (con retardo para agrupar cambios) ----------
   let tCal = null;
-  function programaCalendario() { clearTimeout(tCal); tCal = setTimeout(sincronizaCalendario, 4000); }
+  function programaCalendario() { if (S.demo) return; clearTimeout(tCal); tCal = setTimeout(sincronizaCalendario, 4000); }
   // Una sincronización cada vez: si llega otra mientras tanto, espera a que acabe la anterior (evita avisos duplicados).
   let calEnCurso = Promise.resolve();
   function sincronizaCalendario(forzar) { const p = calEnCurso.then(() => sincronizaCalendarioYa(forzar)); calEnCurso = p.catch(() => {}); return p; }
@@ -475,7 +477,7 @@
     nav.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === S.vista));
     const v = { inicio: vInicio, prevision: vPrevision, estadisticas: vEstadisticas, coches: vCoches, buscar: vBuscar, ajustes: vAjustes, recibos: vRecibos }[S.vista] || vInicio;
     const y = S.vista === S.vistaPintada ? window.scrollY : 0;
-    $('#raiz').innerHTML = v();
+    $('#raiz').innerHTML = (S.demo ? `<div class="demo-bar"><span>Modo de prueba · datos inventados</span><button class="mini" data-acc="guia">Guía</button><button class="mini on" data-acc="salirDemo">Salir</button></div>` : '') + v();
     S.vistaPintada = S.vista;
     window.scrollTo(0, y);
     if (S.vista === 'ajustes') pintaSeccionBanco();
@@ -510,8 +512,8 @@
     const prox = pendientesDesde(h, sumaDias(h, 30)).filter(o => o.r.tipo === 'gasto');
     const ult = D.movs.slice().sort((a, b) => a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0).slice(0, 5);
     const sinCat = D.movs.filter(m => m.subcategoria === 'Varios' && m.tipo === 'gasto' && !m.nota).length;
-    const sug = D.recs.length < 60 ? sugerencias().length : 0;
-    const instalar = !matchMedia('(display-mode: standalone)').matches && !navigator.standalone && !D.config._sinInstalar;
+    const sug = !S.demo && D.recs.length < 60 ? sugerencias().length : 0;
+    const instalar = !S.demo && !matchMedia('(display-mode: standalone)').matches && !navigator.standalone && !D.config._sinInstalar;
     return `<div class="hero">
       <div class="hero-top">
         <button class="buscador" data-acc="ir" data-v="buscar" data-foco="1">${ICO.buscar}<span>Buscar: ruedas, ITV, seguro…</span></button>
@@ -827,6 +829,7 @@
         <button class="btn sec" data-acc="copia">Descargar copia de seguridad</button>
         <button class="btn peligro" data-acc="salir">Cerrar sesión en este móvil</button>
       </section>
+      <button class="btn sec" data-acc="guia">Ver la guía rápida</button>
       <div class="sub" style="text-align:center">Prévium ${APP_VERSION}</div>
     </div>`;
   }
@@ -839,6 +842,7 @@
         <div class="sub" style="text-align:center">Previsión de recibos y economía familiar. Entra con tu cuenta de Google: Prévium crea en tu Drive una hoja para tus datos y en tu Google Calendar un calendario para los avisos. Solo tú los ves.</div>
         ${sinId ? '<div class="banda">Falta configurar el ID de cliente de Google (lo explica LEEME.md).</div>'
           : '<button class="btn" data-acc="entrarGoogle">Entrar con Google</button>'}
+        <button class="btn sec" data-acc="demo">Probar con datos de ejemplo</button>
         <div class="sub" style="text-align:center;font-size:11px">La primera vez Google puede avisar de que la app no está verificada: pulsa «Configuración avanzada» y «Ir a Prévium».</div>
       </div></div>`;
   }
@@ -1654,6 +1658,11 @@
     rango(el) { S.rango = +el.dataset.v; pinta(); const l = $('#loQueViene'); if (l) l.scrollIntoView({ block: 'start', behavior: 'smooth' }); },
     apartar() { hApartar(); },
     verCuentas() { hCuentasResumen(); },
+    demo() { entraDemo(); },
+    salirDemo() { try { sessionStorage.removeItem('previum-recarga'); } catch (e) {} S.cfg = null; location.reload(); },
+    guia() { cierraHoja(); guia(0); },
+    guiaSig(el) { guia(+el.dataset.i); },
+    guiaFin() { guia(null); },
     async ojo() { S.cfg.oculto = !S.cfg.oculto; await BD.set('cfg', S.cfg); pinta(); },
     verMesRec(el) { hMesRecibos(el.dataset.ym); },
     verRec(el) { const r = D.recs.find(x => x.id === el.dataset.id); if (r) hRecurrente(r, el.dataset.ym); },
@@ -1932,7 +1941,7 @@
   }
 
   // Si el navegador recarga la página (por ejemplo, al tirar hacia abajo), no se vuelve a pedir el PIN en esta pestaña.
-  addEventListener('pagehide', () => { try { if (!S.bloqueado && S.cfg && S.cfg.pinHash && !sessionStorage.getItem('previum-recarga')) sessionStorage.setItem('previum-recarga', JSON.stringify({ t: Date.now(), vista: S.vista, simple: true })); } catch (e) {} });
+  addEventListener('pagehide', () => { try { if (!S.demo && !S.bloqueado && S.cfg && S.cfg.pinHash && !sessionStorage.getItem('previum-recarga')) sessionStorage.setItem('previum-recarga', JSON.stringify({ t: Date.now(), vista: S.vista, simple: true })); } catch (e) {} });
   // Tirar hacia abajo desde arriba: actualiza los datos sin recargar la app.
   (() => {
     let y0 = null, tirado = 0;
@@ -1955,6 +1964,90 @@
       } else ind().style.transform = 'translate(-50%,-60px)';
     });
   })();
+
+  // ---------- Modo de prueba (datos inventados, solo en memoria) ----------
+  function datosDemo() {
+    const h = hoy(), ym = ymDe(h), id = () => 'd-' + uid();
+    const recs = [
+      ['Hipoteca', 'gasto', 'Hogar', 'Hipoteca', 'mensual', [], 1, 640],
+      ['Comunidad de vecinos', 'gasto', 'Hogar', 'Mantenimiento', 'mensual', [], 3, 45],
+      ['Fibra y móviles', 'gasto', 'Hogar', 'Internet y móvil', 'mensual', [], 5, 52.9],
+      ['Luz', 'gasto', 'Hogar', 'Luz', 'mensual', [], 12, 78, true],
+      ['Agua y basura', 'gasto', 'Hogar', 'Agua y basura', 'meses', [2, 4, 6, 8, 10, 12], 20, 46.3],
+      ['Academia de inglés', 'gasto', 'Hijos y educación', 'Academia', 'mensual', [], 5, 60],
+      ['Plataforma de series', 'gasto', 'Ocio', 'Suscripciones', 'mensual', [], 18, 13.99],
+      ['Seguro del coche', 'gasto', 'Coche', 'Seguro', 'meses', [3], 15, 412.5, false, 'Ibiza'],
+      ['Impuesto de circulación', 'gasto', 'Coche', 'Sello e impuestos', 'meses', [4], 10, 98.6, false, 'Ibiza'],
+      ['Seguro de hogar', 'gasto', 'Hogar', 'Seguro hogar', 'meses', [6], 8, 285],
+      ['IBI', 'gasto', 'Hogar', 'IBI y tasas', 'meses', [7, 11], 5, 210],
+      ['Gasóleo calefacción', 'gasto', 'Hogar', 'Calefacción', 'meses', [11, 2], 14, 540, true],
+      ['Nómina', 'ingreso', 'Ingresos', 'Nómina', 'mensual', [], 27, 2150]
+    ].map(([nombre, tipo, categoria, subcategoria, frecuencia, meses, dia, importe, estimado, vehiculo]) => ({
+      id: id(), nombre, tipo, categoria, subcategoria, cuenta: 'demo-nomina', frecuencia, meses, dia, importe,
+      importesMes: nombre === 'Nómina' ? { 6: 4050, 12: 4050 } : {}, estimado: !!estimado, patron: '', avisoDias: 0, vehiculo: vehiculo || '', activo: true, ajustes: {} }));
+    const movs = [], mv = (fecha, nombre, importe, categoria, subcategoria, extra) => movs.push(Object.assign({ id: id(), cuenta: 'demo-nomina', fecha, nombre, concepto: nombre, detalle: '', importe, tipo: importe > 0 ? 'ingreso' : 'gasto', categoria, subcategoria, nota: '', estado: 'importado', recurrente: '', creado: h }, extra || {}));
+    // Seis meses de historia: recibos pagados y gastos del día a día.
+    for (let k = -5; k <= 0; k++) {
+      const y = ymSuma(ym, k), mes = +y.slice(5, 7);
+      recs.forEach(r => {
+        if (r.frecuencia !== 'mensual' && !r.meses.includes(mes)) return;
+        const f = y + '-' + pad(Math.min(r.dia, 28)); if (f > h) return;
+        const imp = (r.importesMes[mes] || r.importe) * (r.estimado ? 0.9 + Math.random() * 0.2 : 1);
+        mv(f, r.nombre, Math.round((r.tipo === 'gasto' ? -imp : imp) * 100) / 100, r.categoria, r.subcategoria, { recurrente: r.id });
+      });
+      [[2, 'Supermercado', -86.4, 'Alimentación', 'Supermercado'], [9, 'Supermercado', -112.15, 'Alimentación', 'Supermercado'], [16, 'Supermercado', -94.8, 'Alimentación', 'Supermercado'],
+       [23, 'Supermercado', -77.3, 'Alimentación', 'Supermercado'], [7, 'Gasolinera', -60, 'Coche', 'Combustible'], [21, 'Gasolinera', -55, 'Coche', 'Combustible'],
+       [13, 'Farmacia', -18.6, 'Salud', 'Farmacia'], [19, 'Restaurante', -48.5, 'Ocio', 'Restaurantes'], [25, 'Tienda online', -34.99, 'Compras', 'Online'], [11, 'Bazar', -9.5, 'Otros', 'Varios']
+      ].forEach(([d, n, i, c, sc]) => { const f = y + '-' + pad(d); if (f <= h) mv(f, n, i, c, sc); });
+      const fa = y + '-28'; if (fa <= h) movs.push({ id: id(), cuenta: 'demo-nomina', fecha: fa, nombre: 'Traspaso a ahorro', concepto: 'Traspaso a ahorro', detalle: '', importe: -150, tipo: 'traspaso', categoria: 'Traspasos', subcategoria: 'Ahorro', nota: '', estado: 'importado', recurrente: '', creado: h });
+    }
+    const t1 = ymSuma(ym, -4) + '-17', t2 = ymSuma(ym, -2) + '-09';
+    mv(t1, 'Taller Hermanos García', -318, 'Coche', 'Taller y ruedas', { nota: 'Cuatro ruedas nuevas' });
+    mv(t2, 'Estación de ITV', -41.2, 'Coche', 'ITV', { nota: 'ITV pasada a la primera' });
+    const m1 = movs[movs.length - 2], m2 = movs[movs.length - 1];
+    return {
+      movs, recs, reglas: [],
+      mant: [
+        { id: id(), vehiculo: 'Ibiza', fecha: t1, tipo: 'Ruedas', km: 86400, taller: 'Taller Hermanos García', importe: 318, nota: 'Cuatro ruedas nuevas', proxima: '', movimiento: m1.id },
+        { id: id(), vehiculo: 'Ibiza', fecha: t2, tipo: 'ITV', km: 88900, taller: 'Estación de ITV', importe: 41.2, nota: 'Favorable', proxima: sumaDias(t2, 730), movimiento: m2.id }
+      ],
+      cuentas: [
+        { id: 'demo-nomina', nombre: 'Cuenta nómina', clase: 'corriente', saldoBase: 2364.18, fechaBase: h, orden: 0 },
+        { id: 'demo-ahorro', nombre: 'Cuenta de ahorro', clase: 'ahorro', saldoBase: 6150, fechaBase: h, orden: 1 }
+      ],
+      config: { vehiculos: ['Ibiza'], avisoImportar: false }
+    };
+  }
+  async function entraDemo() {
+    // Todo en memoria: ni el móvil ni Google guardan nada de esta prueba.
+    const mem = new Map();
+    BD.get = k => Promise.resolve(mem.get(k)); BD.set = (k, v) => Promise.resolve(mem.set(k, v)); BD.del = k => Promise.resolve(mem.delete(k));
+    S.demo = true; S.cfg = { pinHash: 'demo', email: 'prueba' }; S.bloqueado = false; S.vista = 'inicio';
+    D = datosDemo(); cola = [];
+    await bandaBanco(); pinta(); guia(0);
+  }
+  // Guía rápida: unas pocas tarjetas que te llevan por cada pantalla.
+  const PASOS = [
+    ['inicio', 'Lo que tienes y lo que te quedará', 'Arriba, el saldo de hoy. Debajo, lo que te quedará a fin de mes cuando pasen los recibos que faltan y lo que sueles gastar en el día a día. Toca la cifra para ver el cálculo.'],
+    ['inicio', 'Próximos recibos', 'Los cargos de los próximos 30 días. Prévium los descubre solo en tus movimientos y aprende su importe cada vez que llegan.'],
+    ['prevision', 'Previsión', 'Los meses cargados salen en naranja. Toca una barra para ver qué llega ese mes y por qué pesa más.'],
+    ['prevision', 'Apartar', 'Abajo, cuánto pasar cada mes a tu ahorro para que los recibos grandes (seguros, IBI, gasóleo…) no te descuadren.'],
+    ['buscar', 'Buscar', 'Escribe «ruedas», «ITV» o «seguro» y verás cuándo y cuánto pagaste. Sirve también para poner notas.'],
+    ['coches', 'Coches', 'El historial de cada coche: ITV, ruedas, revisiones, y cuándo toca la próxima.'],
+    ['inicio', 'Con tus datos de verdad', 'Entra con tu cuenta de Google: Prévium crea una hoja en tu Drive que solo ves tú. Después conecta tu banco o importa tus extractos, y lo demás va solo.']
+  ];
+  function guia(i) {
+    let el = $('#guia');
+    if (i == null || i >= PASOS.length) { if (el) el.remove(); return; }
+    const [v, t, x] = PASOS[i];
+    if (S.vista !== v) { S.vista = v; pinta(); }
+    if (v === 'prevision' && i === 3) { const a = $('#apartar'); if (a) a.scrollIntoView({ block: 'center' }); } else window.scrollTo(0, 0);
+    if (!el) { el = document.createElement('div'); el.id = 'guia'; document.body.appendChild(el); }
+    const ultimo = i === PASOS.length - 1;
+    el.innerHTML = `<div class="guia-paso">${i + 1} de ${PASOS.length}</div><h2>${esc(t)}</h2><div class="sub">${esc(x)}</div>
+      <div class="fila-btns">${ultimo ? (S.demo ? '<button class="mini on" data-acc="salirDemo">Salir de la prueba</button><button class="mini" data-acc="guiaFin">Seguir mirando</button>' : '<button class="mini on" data-acc="guiaFin">Entendido</button>')
+        : `<button class="mini on" data-acc="guiaSig" data-i="${i + 1}">Siguiente</button><button class="mini" data-acc="guiaFin">Cerrar</button>`}</div>`;
+  }
 
   // ---------- Arranque ----------
   (async () => {

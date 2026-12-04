@@ -149,3 +149,14 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .chip-ahorro span:last-child { font-size: 15px; }
 
 .ojo { border: 0; background: rgba(0,0,0,.22); color: #E9EEE8; width: 34px; height: 34px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; margin-left: 6px; padding: 0; }
+
+.demo-bar { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 8px; background: #F2A65A; color: #1A1206; padding: calc(6px + env(safe-area-inset-top)) 14px 6px; font-size: 13px; font-weight: 600; }
+.demo-bar span { flex: 1; }
+.demo-bar .mini { border-color: rgba(0,0,0,.35); color: #1A1206; background: transparent; height: 30px; }
+.demo-bar .mini.on { background: #1A1206; color: #F2A65A; }
+#guia { position: fixed; left: 12px; right: 12px; bottom: calc(var(--nav) + 26px + env(safe-area-inset-bottom)); z-index: 50; background: #E9EEE8; color: #0A0C0A; border-radius: 20px; padding: 16px 18px; box-shadow: 0 10px 30px rgba(0,0,0,.55); display: flex; flex-direction: column; gap: 8px; max-width: 520px; margin: 0 auto; }
+#guia h2 { font-size: 18px; margin: 0; }
+#guia .sub { color: #2A302A; font-size: 14px; line-height: 1.4; }
+#guia .guia-paso { font-size: 12px; color: #4A554A; font-weight: 600; }
+#guia .mini { color: #0A0C0A; border-color: #9AA59A; }
+#guia .mini.on { background: #2E5A24; color: #F2F4F2; border-color: #2E5A24; }

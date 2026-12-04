@@ -1,5 +1,9 @@
 # Cambios
 
+## 1.6.0 · 4 de diciembre de 2026
+- Pantalla de bienvenida: «Probar con datos de ejemplo». Datos inventados, solo en memoria (no toca Google ni el móvil), con una guía rápida de 7 pasos.
+- Ajustes › «Ver la guía rápida» para repasarla cuando quieras.
+
 ## 1.5.11 · 4 de diciembre de 2026
 - Límite diario del banco: mensaje claro y sin reintentos que gasten consultas; el banco se consulta solo cada 8 h y, al tirar hacia abajo, solo si han pasado 3 h.
 - Intermediario (versión 2): indica al banco que estás delante, para evitar el límite de 4 consultas al día.
