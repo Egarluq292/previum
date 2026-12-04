@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.1';
+  const APP_VERSION = '1.5.2';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -347,12 +347,14 @@
 
   // ---------- Interfaz: utilidades ----------
   let tToast;
-  function aviso(t) { const el = $('#toast'); S.deshacer = null; el.textContent = t; el.classList.remove('oculto'); clearTimeout(tToast); tToast = setTimeout(() => el.classList.add('oculto'), 3200); }
+  function aviso(t) { const el = $('#toast'); S.deshacer = null; el.classList.remove('con-boton'); el.textContent = t; el.classList.remove('oculto'); clearTimeout(tToast); tToast = setTimeout(() => el.classList.add('oculto'), 3200); }
   // Aviso con «Deshacer» durante 8 segundos.
   function avisoDeshacer(t, fn) {
     const el = $('#toast');
-    el.innerHTML = `<span>${esc(t)}</span><button data-acc="deshacer" style="margin-left:12px;border:0;background:#2E5A24;color:#F2F4F2;border-radius:10px;padding:6px 12px;font:600 14px 'Outfit',sans-serif">Deshacer</button>`;
-    el.style.display = 'flex'; el.style.alignItems = 'center';
+    // Los nombres larguísimos del banco se acortan para que el aviso quepa en dos líneas.
+    t = t.replace(/«([^»]{34,})»/g, (_, n) => '«' + n.slice(0, 30).trim() + '…»');
+    el.innerHTML = `<span class="t-texto">${esc(t)}</span><button data-acc="deshacer">Deshacer</button>`;
+    el.classList.add('con-boton');
     el.classList.remove('oculto'); S.deshacer = fn;
     clearTimeout(tToast); tToast = setTimeout(() => { el.classList.add('oculto'); S.deshacer = null; }, 8000);
   }

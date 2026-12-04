@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.5.2 · 4 de diciembre de 2026
+- El aviso con «Deshacer» ocupa el ancho de la pantalla y acorta los nombres largos del banco.
+
 ## 1.5.1 · 4 de diciembre de 2026
 - Corregido: el aviso «no ha llegado» salía con la nómina de BBVA aunque sí había llegado (por las dos cuentas de BBVA aún sin unir). Los movimientos se vuelven a unir solos.
 - Texto del aviso más claro.
