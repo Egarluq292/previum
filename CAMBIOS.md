@@ -1,5 +1,9 @@
 # Cambios
 
+## 1.5.11 · 4 de diciembre de 2026
+- Límite diario del banco: mensaje claro y sin reintentos que gasten consultas; el banco se consulta solo cada 8 h y, al tirar hacia abajo, solo si han pasado 3 h.
+- Intermediario (versión 2): indica al banco que estás delante, para evitar el límite de 4 consultas al día.
+
 ## 1.5.10 · 4 de diciembre de 2026
 - Corregido: «Nueva cuenta de ahorro» no creaba la cuenta si ya había otra con el mismo número de banco en su identificador.
 

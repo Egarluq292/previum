@@ -56,6 +56,9 @@
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
       const m = j.message || j.detail || j.error || ('Error ' + r.status);
+      // Límite PSD2: sin que estés tú delante, el banco solo deja consultar unas 4 veces al día.
+      if (/HUB046|number of accesses|access.*exceeded|ACCESS_EXCEEDED|rate limit/i.test(JSON.stringify(j)) || r.status === 429)
+        throw new ErrorBanco('El banco solo deja consultar unas pocas veces al día y hoy ya se ha llegado al límite. Mañana vuelve a funcionar solo.', 'LIMITE', r.status);
       const caducada = r.status === 401 || /expired|revoked|invalid session|EXPIRED/i.test(JSON.stringify(j));
       throw new ErrorBanco(String(m), caducada && ruta.startsWith('/accounts') ? 'CADUCADA' : 'API', r.status);
     }

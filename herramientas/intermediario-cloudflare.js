@@ -1,4 +1,4 @@
-/* Prévium · intermediario para Enable Banking (Cloudflare Worker).
+/* Prévium · intermediario para Enable Banking (Cloudflare Worker) · versión 2.
    Solo hace falta si la app avisa de que el banco no admite la llamada directa.
    No guarda nada y no tiene ninguna clave: reenvía cada petición, con su firma, a api.enablebanking.com
    y deja pasar la respuesta solo hacia la dirección de Prévium.
@@ -23,7 +23,9 @@ export default {
     if (!/^\/(aspsps|auth|sessions|accounts)(\/|$|\?)/.test(url.pathname + (url.search ? '?' : ''))) return new Response('Ruta no permitida', { status: 404, headers: cors });
     const r = await fetch(API + url.pathname + url.search, {
       method: peticion.method,
-      headers: { Authorization: peticion.headers.get('Authorization') || '', 'Content-Type': 'application/json' },
+      // Datos de quien consulta (su IP y su navegador): así el banco sabe que estás delante y no aplica el límite de 4 consultas al día.
+      headers: Object.assign({ Authorization: peticion.headers.get('Authorization') || '', 'Content-Type': 'application/json' },
+        url.pathname.startsWith('/accounts') ? { 'Psu-Ip-Address': peticion.headers.get('CF-Connecting-IP') || '', 'Psu-User-Agent': peticion.headers.get('User-Agent') || '' } : {}),
       body: ['GET', 'HEAD'].includes(peticion.method) ? undefined : await peticion.text()
     });
     const h = new Headers(cors);

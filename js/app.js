@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.10';
+  const APP_VERSION = '1.5.11';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -888,7 +888,7 @@
     if (v) return procesaVueltaBanco(v);
     aplicaReglas(); pinta();
     const c = await PB.config();
-    if (c.sesiones.length && (!c.ultima || Date.now() - c.ultima > 6 * 3600000)) sincronizaBanco(false);
+    if (c.sesiones.length && (!c.ultima || Date.now() - c.ultima > 8 * 3600000)) sincronizaBanco(false);
   }
   async function pulsaTecla(d) {
     if (S.espera) return;
@@ -1331,6 +1331,8 @@
     sincronizando = (async () => {
       const c = await PB.config();
       if (!c.sesiones.length) { if (manual) aviso('No hay ningún banco conectado'); return; }
+      // Tras llegar al límite diario del banco, no se insiste (cada intento cuenta).
+      if (c.limiteHasta && Date.now() < c.limiteHasta && !manual) return;
       let total = 0, errores = [];
       for (const se of c.sesiones) {
         if (se.caducada) continue;
@@ -1348,6 +1350,7 @@
             if (sal != null) { Object.assign(cuenta(cu.cuenta), { saldoBase: sal, fechaBase: hoy() }); encola('Cuentas', [cuenta(cu.cuenta)]); }
             cu.ultima = hoy();
           } catch (e) {
+            if (e.codigo === 'LIMITE') { c.limiteHasta = Date.now() + 12 * 3600000; errores.push(se.banco + ': ' + e.message); break; }
             if (e.codigo === 'CADUCADA') { se.caducada = true; errores.push('El permiso de ' + se.banco + ' ha caducado'); break; }
             if (e.codigo === 'CORS') c.errorCors = true;
             errores.push(se.banco + ': ' + e.message);
@@ -1947,7 +1950,7 @@
       if (y0 == null) return; y0 = null;
       if (tirado >= 80) {
         ind().textContent = 'Actualizando…'; ind().style.transform = 'translate(-50%,14px)';
-        try { await descarga(); if (S.hayBanco) await sincronizaBanco(false); } finally { ind().style.transform = 'translate(-50%,-60px)'; }
+        try { await descarga(); if (S.hayBanco) { const c = await PB.config(); if (!c.ultima || Date.now() - c.ultima > 3 * 3600000) await sincronizaBanco(false); } } finally { ind().style.transform = 'translate(-50%,-60px)'; }
         aviso('Actualizado');
       } else ind().style.transform = 'translate(-50%,-60px)';
     });
