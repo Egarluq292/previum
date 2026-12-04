@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.6.0';
+  const APP_VERSION = '1.6.1';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -1997,7 +1997,7 @@
       });
       [[2, 'Supermercado', -86.4, 'Alimentación', 'Supermercado'], [9, 'Supermercado', -112.15, 'Alimentación', 'Supermercado'], [16, 'Supermercado', -94.8, 'Alimentación', 'Supermercado'],
        [23, 'Supermercado', -77.3, 'Alimentación', 'Supermercado'], [7, 'Gasolinera', -60, 'Coche', 'Combustible'], [21, 'Gasolinera', -55, 'Coche', 'Combustible'],
-       [13, 'Farmacia', -18.6, 'Salud', 'Farmacia'], [19, 'Restaurante', -48.5, 'Ocio', 'Restaurantes'], [25, 'Tienda online', -34.99, 'Compras', 'Online'], [11, 'Bazar', -9.5, 'Otros', 'Varios']
+       [13, 'Farmacia', -18.6, 'Salud', 'Farmacia'], [19, 'Restaurante', -48.5, 'Ocio', 'Restaurantes'], [25, 'Tienda online', -34.99, 'Compras', 'Online'], [11, 'Bazar', -9.5, 'Compras', 'Bazar']
       ].forEach(([d, n, i, c, sc]) => { const f = y + '-' + pad(d); if (f <= h) mv(f, n, i, c, sc); });
       const fa = y + '-28'; if (fa <= h) movs.push({ id: id(), cuenta: 'demo-nomina', fecha: fa, nombre: 'Traspaso a ahorro', concepto: 'Traspaso a ahorro', detalle: '', importe: -150, tipo: 'traspaso', categoria: 'Traspasos', subcategoria: 'Ahorro', nota: '', estado: 'importado', recurrente: '', creado: h });
     }

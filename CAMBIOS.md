@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.6.1 · 4 de diciembre de 2026
+- Modo de prueba: el bazar de ejemplo ya viene categorizado.
+
 ## 1.6.0 · 4 de diciembre de 2026
 - Pantalla de bienvenida: «Probar con datos de ejemplo». Datos inventados, solo en memoria (no toca Google ni el móvil), con una guía rápida de 7 pasos.
 - Ajustes › «Ver la guía rápida» para repasarla cuando quieras.
