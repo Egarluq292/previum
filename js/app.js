@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.3.2';
+  const APP_VERSION = '1.3.3';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -985,6 +985,9 @@
       l.nuevos = 0; l.repetidos = 0;
       l.movs.forEach(m => {
         if (ids.has(m.huella)) { l.repetidos++; return; }
+        // Ya llegó por la conexión con el banco (mismo importe, ±2 días): no se duplica.
+        const delBanco = D.movs.find(x => String(x.id).startsWith('eb-') && x.cuenta === l.cuentaId && !usados.has(x.id) && Math.abs(x.importe - m.importe) < 0.005 && Math.abs(difDias(x.fecha, m.fecha)) <= 2);
+        if (delBanco) { usados.add(delBanco.id); l.repetidos++; return; }
         ids.add(m.huella); l.nuevos++;
         const nm = { id: m.huella, cuenta: m.cuenta, fecha: m.fecha, nombre: m.nombre, concepto: m.concepto, detalle: m.detalle, importe: m.importe, tipo: '', categoria: '', subcategoria: '', nota: '', estado: 'importado', recurrente: '', creado: hoy(), bancoCat: m.bancoCat, extra: m.extra };
         Object.assign(nm, categoriza(nm, l.titular));

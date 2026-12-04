@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.3.3 · 4 de diciembre de 2026
+- Importar un extracto de una cuenta ya conectada al banco no duplica los movimientos que llegaron por la conexión.
+
 ## 1.3.2 · 4 de diciembre de 2026
 - Intermediario: si la dirección se pega sin «https://» o con algo detrás, se corrige sola.
 
