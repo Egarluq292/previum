@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.5.8 · 4 de diciembre de 2026
+- «Otros › Varios» se muestra como «Sin categoría», y Guardar avisa si no has elegido otra.
+
 ## 1.5.7 · 4 de diciembre de 2026
 - Al descargar de Google, los cambios aún no subidos se aplican encima en vez de perderse o de bloquear la descarga.
 - Las reglas de «Aplicar a todos» se aplican siempre al abrir.

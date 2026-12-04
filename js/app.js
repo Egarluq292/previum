@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.7';
+  const APP_VERSION = '1.5.8';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -418,7 +418,7 @@
   };
   const filaMov = m => `<button class="fila" data-acc="verMov" data-id="${esc(m.id)}">
       <span class="ico" aria-hidden="true">${esc(iniciales(m.nombre))}</span>
-      <span class="cuerpo"><span class="tit">${esc(m.nombre)}</span><span class="sub ${m.estado === 'provisional' ? 'aviso' : ''}" style="display:block">${m.estado === 'provisional' ? 'Provisional · ' : ''}${esc(m.tipo === 'traspaso' ? 'Traspaso' : m.categoria + ' › ' + m.subcategoria)} · ${fechaCorta(m.fecha)}${m.nota ? ' · ' + esc(m.nota) : ''}</span></span>
+      <span class="cuerpo"><span class="tit">${esc(m.nombre)}</span><span class="sub ${m.estado === 'provisional' ? 'aviso' : ''}" style="display:block">${m.estado === 'provisional' ? 'Provisional · ' : ''}${m.tipo === 'traspaso' ? 'Traspaso' : m.subcategoria === 'Varios' && m.tipo === 'gasto' && !m.nota ? '<span class="aviso">Sin categoría</span>' : esc(m.categoria + ' › ' + m.subcategoria)} · ${fechaCorta(m.fecha)}${m.nota ? ' · ' + esc(m.nota) : ''}</span></span>
       <span class="imp ${m.importe > 0 ? 'pos' : ''}">${euros(m.importe, m.importe > 0)}</span></button>`;
   const filaOcu = o => `<button class="fila" data-acc="verRec" data-id="${esc(o.r.id)}" data-ym="${o.ym}">
       <span class="fecha-b"><b>${+o.fecha.slice(8)}</b><small>${MES3[+o.fecha.slice(5, 7) - 1]}</small></span>
@@ -443,7 +443,7 @@
   function opcionesSub(tipo, cat, actual) {
     const subs = (CATS(tipo)[cat] || []).slice();
     if (actual && !subs.includes(actual)) subs.push(actual);
-    return subs.map(s => `<option ${s === actual ? 'selected' : ''}>${esc(s)}</option>`).join('') + '<option value="__nueva">+ Nueva subcategoría…</option>';
+    return subs.map(s => `<option value="${esc(s)}" ${s === actual ? 'selected' : ''}>${esc(s === 'Varios' && tipo === 'gasto' ? 'Varios (= sin categoría)' : s)}</option>`).join('') + '<option value="__nueva">+ Nueva subcategoría…</option>';
   }
   function anadeCategoria(tipo, cat, sub) {
     const extra = JSON.parse(JSON.stringify(D.config.categoriasExtra || {}));
@@ -1604,7 +1604,9 @@
     },
     async guardaMov(el) {
       const m = D.movs.find(x => x.id === el.dataset.id); if (!m) return;
-      Object.assign(m, leeCatSub(), { nota: $('#mNota').value.trim() });
+      const cs = leeCatSub();
+      if (cs.tipo === 'gasto' && cs.subcategoria === 'Varios' && !$('#mNota').value.trim()) return aviso('Elige una categoría: «Otros › Varios» es lo mismo que sin categoría');
+      Object.assign(m, cs, { nota: $('#mNota').value.trim() });
       const cambiados = [m];
       const regla = $('#mRegla') && $('#mRegla').checked;
       if (regla) {
