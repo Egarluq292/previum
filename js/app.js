@@ -1,11 +1,27 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.6.1';
+  const APP_VERSION = '1.7.0';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  // Lista guardada en la hoja como JSON (o, por si acaso, separada por «|»).
+  const leeLista = v => { if (Array.isArray(v)) return v; if (!v) return []; try { const j = JSON.parse(v); return Array.isArray(j) ? j : []; } catch (e) { return String(v).split('|').filter(Boolean); } };
   const TIPOS_MANT = ['ITV', 'Revisión', 'Ruedas', 'Aceite y filtros', 'Frenos', 'Batería', 'Reparación', 'Otro'];
+  const TRABAJOS = ['Aceite', 'Filtro de aceite', 'Filtro de aire', 'Filtro de habitáculo', 'Filtro de combustible', 'Pastillas de freno', 'Discos de freno', 'Líquido de frenos', 'Correa de distribución', 'Bujías', 'Anticongelante', 'Neumáticos', 'Alineación', 'Batería', 'Escobillas', 'Aire acondicionado'];
+  const fmtKm = k => Math.round(k).toLocaleString('es-ES') + ' km';
+  // Kilómetros de un coche: los que anotas a mano y los de cada anotación del historial. Con ellos se calcula cuántos hace al año.
+  function kmCoche(v) {
+    const pts = D.mant.filter(m => m.vehiculo === v && m.km).map(m => ({ f: m.fecha, km: +m.km }));
+    const man = (D.config.kmCoches || {})[v]; if (man && man.km) pts.push({ f: man.fecha, km: +man.km });
+    pts.sort((a, b) => a.f < b.f ? -1 : a.f > b.f ? 1 : a.km - b.km);
+    if (!pts.length) return null;
+    const ult = pts.reduce((u, p) => p.km >= u.km ? p : u, pts[0]);
+    const prim = pts.find(p => difDias(p.f, ult.f) >= 60 && p.km < ult.km);
+    const anual = prim ? (ult.km - prim.km) / difDias(prim.f, ult.f) * 365 : null;
+    const dias = Math.max(0, difDias(ult.f, hoy()));
+    return { km: ult.km, fecha: ult.f, anual, estimado: anual ? ult.km + anual * dias / 365 : ult.km };
+  }
   const $ = s => document.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -101,7 +117,7 @@
       movs: (t.Movimientos || []).map(m => Object.assign({}, m, { importe: num(m.importe) })),
       recs: (t.Recurrentes || []).map(r => Object.assign({}, r, { meses: json(r.meses, []), dia: parseInt(r.dia) || 1, importe: num(r.importe), importesMes: json(r.importesMes, {}),
         estimado: r.estimado === 'true', avisoDias: parseInt(r.avisoDias) || 0, activo: r.activo !== 'false', ajustes: json(r.ajustes, {}) })),
-      mant: (t.Mantenimiento || []).map(m => Object.assign({}, m, { km: m.km ? parseInt(m.km) : '', importe: m.importe === '' ? '' : num(m.importe) })),
+      mant: (t.Mantenimiento || []).map(m => Object.assign({}, m, { km: m.km ? parseInt(m.km) : '', importe: m.importe === '' ? '' : num(m.importe), proximaKm: m.proximaKm ? parseInt(m.proximaKm) : '', hecho: leeLista(m.hecho), pagoOtro: m.pagoOtro === true || m.pagoOtro === 'true' })),
       reglas: t.Reglas || [],
       cuentas: (t.Cuentas || []).map(c => Object.assign({}, c, { saldoBase: c.saldoBase === '' ? null : num(c.saldoBase), orden: parseInt(c.orden) || 0 })),
       config: cfg
@@ -720,26 +736,43 @@
     const h = hoy();
     const hist = D.mant.filter(m => m.vehiculo === v).sort((a, b) => a.fecha < b.fecha ? 1 : -1);
     const prox = [];
-    D.mant.filter(m => m.vehiculo === v && m.proxima && m.proxima >= sumaDias(h, -30)).forEach(m => {
-      if (!D.mant.some(x => x.vehiculo === v && x.tipo === m.tipo && x.fecha > m.fecha)) prox.push({ t: m.tipo, f: m.proxima });
+    const kc = kmCoche(v);
+    D.mant.filter(m => m.vehiculo === v && (m.proxima || m.proximaKm)).forEach(m => {
+      if (D.mant.some(x => x.vehiculo === v && x.tipo === m.tipo && x.fecha > m.fecha)) return;
+      let f = m.proxima || '', faltan = null;
+      if (m.proximaKm && kc) {
+        faltan = m.proximaKm - kc.estimado;
+        // Fecha estimada por kilómetros; si también pusiste fecha, manda la que llegue antes.
+        if (kc.anual > 0) { const fk = sumaDias(h, Math.round(Math.max(0, faltan) / kc.anual * 365)); if (!f || fk < f) f = fk; }
+      }
+      if (!f && faltan == null) return;
+      if (f && f < sumaDias(h, -30) && (faltan == null || faltan > 0)) return;
+      prox.push({ t: m.tipo + (m.hecho && m.hecho.length ? ' · ' + m.hecho.slice(0, 2).join(', ').toLowerCase() : ''), f: f || h, km: faltan, kmObj: m.proximaKm, sinFecha: !f });
     });
     ocurrencias(h, sumaDias(h, 366)).filter(o => o.r.vehiculo === v && !o.pago).forEach(o => { if (!prox.some(p => p.t === o.r.nombre)) prox.push({ t: o.r.nombre, f: o.fecha, imp: o.importe }); });
     prox.sort((a, b) => a.f < b.f ? -1 : 1);
     const asignados = new Set(D.mant.map(m => m.movimiento).filter(Boolean));
     const libres = D.movs.filter(m => m.categoria === 'Coche' && ['ITV', 'Taller y ruedas'].includes(m.subcategoria) && !asignados.has(m.id)).sort((a, b) => a.fecha < b.fecha ? 1 : -1);
     const anio = h.slice(0, 4);
-    const gastado = hist.filter(m => m.fecha.startsWith(anio)).reduce((s, m) => s + num(m.importe), 0);
+    const gastado = hist.filter(m => m.fecha.startsWith(anio) && !m.pagoOtro).reduce((s, m) => s + num(m.importe), 0);
     return `<div class="cab"><h1>Coches</h1><button class="mini" data-acc="editaCoches">Añadir o quitar</button></div>
     <div class="pagina">
       <div class="seg" role="group" aria-label="Vehículo">${veh.map(x => `<button class="${x === v ? 'on' : ''}" data-acc="coche" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
       <section class="tarjeta lista">
         <div class="t-cab"><h2>Próximo</h2></div>
-        ${prox.length ? prox.slice(0, 5).map(p => { const d = difDias(h, p.f); return `<div class="fila"><span class="fecha-b"><b>${+p.f.slice(8)}</b><small>${MES3[+p.f.slice(5, 7) - 1]}</small></span><span class="cuerpo"><span class="tit">${esc(p.t)}</span><span class="sub" style="display:block">${fechaLarga(p.f)}${p.imp ? ' · ' + euros(p.imp) : ''}</span></span><span class="${d < 31 ? 'aviso' : 'sub'}" style="font-size:13px">${d < 0 ? 'vencido' : d === 0 ? 'hoy' : 'en ' + d + ' días'}</span></div>`; }).join('')
-        : '<div class="vacio">Pon la «próxima fecha» al anotar una ITV o una revisión, y asigna a este coche su seguro y su sello en Recibos.</div>'}
+        ${prox.length ? prox.slice(0, 6).map(p => { const d = difDias(h, p.f);
+          const der = p.km != null ? (p.km <= 0 ? '<span class="aviso" style="font-size:13px">toca ya</span>' : `<span class="${p.km < 2000 ? 'aviso' : 'sub'}" style="font-size:13px;text-align:right">faltan<br>${fmtKm(p.km)}</span>`)
+            : `<span class="${d < 31 ? 'aviso' : 'sub'}" style="font-size:13px">${d < 0 ? 'vencido' : d === 0 ? 'hoy' : 'en ' + d + ' días'}</span>`;
+          const sub = p.km != null ? `A los ${fmtKm(p.kmObj)}${p.sinFecha ? '' : ' · hacia ' + nombreMes(ymDe(p.f)) + ' de ' + p.f.slice(0, 4)}` : fechaLarga(p.f) + (p.imp ? ' · ' + euros(p.imp) : '');
+          return `<div class="fila"><span class="fecha-b"><b>${p.sinFecha ? '—' : +p.f.slice(8)}</b><small>${p.sinFecha ? 'km' : MES3[+p.f.slice(5, 7) - 1]}</small></span><span class="cuerpo"><span class="tit">${esc(p.t)}</span><span class="sub" style="display:block">${sub}</span></span>${der}</div>`; }).join('')
+        : '<div class="vacio">Al anotar una ITV o una revisión, pon la próxima fecha o los kilómetros de la próxima. Asigna a este coche su seguro y su sello en Recibos.</div>'}
+      </section>
+      <section class="tarjeta"><div class="t-cab"><h2 style="font-size:17px">Kilómetros</h2><button class="mini" data-acc="kmCoche" data-v="${esc(v)}">Actualizar</button></div>
+        <div class="sub" style="margin-top:6px">${kc ? `${kc.anual ? 'Ahora, unos <b style="color:var(--texto,#F2F4F2)">' + fmtKm(kc.estimado) + '</b>' : '<b style="color:var(--texto,#F2F4F2)">' + fmtKm(kc.km) + '</b>'} (último dato: ${fmtKm(kc.km)} el ${fechaCorta(kc.fecha)})${kc.anual ? ' · Haces unos ' + fmtKm(Math.round(kc.anual / 100) * 100) + ' al año.' : '. Con otro dato dentro de unos meses, calcularé cuántos haces al año.'}` : 'Apunta los kilómetros de vez en cuando (o en cada anotación) y Prévium calculará cuándo te toca lo próximo.'}</div>
       </section>
       <section class="tarjeta lista">
         <div class="t-cab"><h2>Historial</h2><span class="sub">En ${anio}: ${euros(gastado)}</span></div>
-        ${hist.length ? hist.map(m => `<button class="fila" data-acc="verMant" data-id="${esc(m.id)}"><span class="ico" aria-hidden="true">${esc(iniciales(m.tipo))}</span><span class="cuerpo"><span class="tit">${esc(m.tipo)}${m.nota ? ' · ' + esc(m.nota) : ''}</span><span class="sub" style="display:block">${fechaLarga(m.fecha)}${m.km ? ' · ' + Number(m.km).toLocaleString('es-ES') + ' km' : ''}${m.taller ? ' · ' + esc(m.taller) : ''}</span></span><span class="imp">${m.importe !== '' ? euros(m.importe) : ''}</span></button>`).join('')
+        ${hist.length ? hist.map(m => `<button class="fila" data-acc="verMant" data-id="${esc(m.id)}"><span class="ico" aria-hidden="true">${esc(iniciales(m.tipo))}</span><span class="cuerpo"><span class="tit">${esc(m.tipo)}${m.nota ? ' · ' + esc(m.nota) : ''}</span><span class="sub" style="display:block">${fechaLarga(m.fecha)}${m.km ? ' · ' + Number(m.km).toLocaleString('es-ES') + ' km' : ''}${m.taller ? ' · ' + esc(m.taller) : ''}${m.hecho && m.hecho.length ? '<br>' + esc(m.hecho.join(', ')) : ''}${m.pagoOtro ? '<br>Lo pagó otra persona' : ''}</span></span><span class="imp" style="${m.pagoOtro ? 'opacity:.5;text-decoration:line-through' : ''}">${m.importe !== '' ? euros(m.importe) : ''}</span></button>`).join('')
         : '<div class="vacio">Sin anotaciones de este coche</div>'}
       </section>
       ${libres.length ? `<section class="tarjeta lista"><div class="t-cab"><h2>Del banco, sin asignar</h2><span class="sub">${libres.length}</span></div><div class="sub">Toca uno para pasarlo al historial de un coche</div>${libres.slice(0, 6).map(m => `<button class="fila" data-acc="nuevoMant" data-mov="${esc(m.id)}"><span class="cuerpo"><span class="tit">${esc(m.nombre)}</span><span class="sub" style="display:block">${esc(m.subcategoria)} · ${fechaLarga(m.fecha)}</span></span><span class="imp">${euros(m.importe)}</span></button>`).join('')}</section>` : ''}
@@ -763,9 +796,20 @@
       return toks.every(k => t.includes(k));
     }).sort((a, b) => a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0);
   }
+  // Las anotaciones de los coches también se buscan (ruedas, ITV, aceite…), las pagaras tú o no.
+  function buscaMant() {
+    const b = S.busca, toks = P.normaliza(b.q).split(' ').filter(Boolean);
+    if (!toks.length || b.ym || b.sinCat || (b.tipo && b.tipo !== 'gasto') || (b.cat && b.cat !== 'Coche')) return [];
+    const h = hoy(), desde = b.periodo === 'mes' ? h.slice(0, 8) + '01' : b.periodo === '3m' ? sumaDias(h, -92) : b.periodo === 'anio' ? sumaDias(h, -366) : '';
+    return D.mant.filter(m => {
+      if (desde && m.fecha < desde) return false;
+      const t = P.normaliza([m.tipo, m.vehiculo, m.taller, m.nota, (m.hecho || []).join(' '), 'coche mantenimiento'].join(' ')) + (m.importe !== '' ? ' ' + num(m.importe).toFixed(2) + ' ' + num(m.importe).toFixed(2).replace('.', ',') : '');
+      return toks.every(k => t.includes(k));
+    }).sort((a, b) => a.fecha < b.fecha ? 1 : -1);
+  }
   function vBuscar() {
     const b = S.busca;
-    const res = buscaMovs();
+    const res = buscaMovs(), resMant = buscaMant();
     const total = res.reduce((s, m) => s + (m.tipo === 'traspaso' ? 0 : m.importe), 0);
     let html = '', mes = '';
     res.slice(0, 300).forEach(m => {
@@ -781,8 +825,9 @@
       <div class="chips">${chip('tipo', '', 'Todos')}${chip('tipo', 'gasto', 'Gastos')}${chip('tipo', 'ingreso', 'Ingresos')}${chip('tipo', 'traspaso', 'Traspasos')}</div>
       <div class="chips">${chip('cat', '', 'Todas')}${Object.keys(CATS('gasto')).map(c => chip('cat', c, esc(c))).join('')}</div>
       ${b.ym || b.sinCat ? `<div class="banda"><span>${b.sinCat ? 'Solo sin categoría' : 'Solo ' + nombreMes(b.ym) + ' ' + b.ym.slice(0, 4)}</span><button class="mini" data-acc="quitaFiltroExtra">Quitar</button></div>` : ''}
-      <div class="sub">${res.length} resultado(s)${res.length ? ' · ' + euros(total, true) : ''}${res.length > 300 ? ' · se muestran los 300 más recientes' : ''}</div>
-      <section class="tarjeta lista" style="padding-top:2px">${html || '<div class="vacio">Sin resultados</div>'}</section>
+      ${resMant.length ? `<section class="tarjeta lista"><div class="t-cab"><h2 style="font-size:15px">En el historial de los coches</h2><span class="sub">${resMant.length}</span></div>${resMant.slice(0, 20).map(m => `<button class="fila" data-acc="verMant" data-id="${esc(m.id)}"><span class="ico" aria-hidden="true">${esc(iniciales(m.vehiculo))}</span><span class="cuerpo"><span class="tit">${esc(m.tipo)} · ${esc(m.vehiculo)}</span><span class="sub" style="display:block">${fechaLarga(m.fecha)}${m.km ? ' · ' + fmtKm(m.km) : ''}${m.nota ? ' · ' + esc(m.nota) : ''}${m.hecho && m.hecho.length ? ' · ' + esc(m.hecho.join(', ')) : ''}${m.pagoOtro ? ' · pagó otra persona' : ''}</span></span><span class="imp">${m.importe !== '' ? euros(m.importe) : ''}</span></button>`).join('')}</section>` : ''}
+      <div class="sub">${res.length} movimiento(s) del banco${res.length ? ' · ' + euros(total, true) : ''}${res.length > 300 ? ' · se muestran los 300 más recientes' : ''}</div>
+      <section class="tarjeta lista" style="padding-top:2px">${html || '<div class="vacio">' + (resMant.length ? 'Ninguno en tus cuentas' : 'Sin resultados') + '</div>'}</section>
     </div>`;
   }
 
@@ -1036,7 +1081,8 @@
     const veh = vehiculos();
     const mov = movId ? D.movs.find(x => x.id === movId) : null;
     if (!veh.length) { navega('coches'); return aviso('Primero escribe el nombre de tus coches'); }
-    m = m || { id: '', vehiculo: S.coche || veh[0], fecha: mov ? mov.fecha : hoy(), tipo: mov && mov.subcategoria === 'ITV' ? 'ITV' : 'Revisión', km: '', taller: mov ? mov.nombre : '', importe: mov ? Math.abs(mov.importe) : '', nota: mov ? mov.nota : '', proxima: '', movimiento: movId || '' };
+    m = m || { id: '', vehiculo: S.coche || veh[0], fecha: mov ? mov.fecha : hoy(), tipo: mov && mov.subcategoria === 'ITV' ? 'ITV' : 'Revisión', km: '', taller: mov ? mov.nombre : '', importe: mov ? Math.abs(mov.importe) : '', nota: mov ? mov.nota : '', proxima: '', movimiento: movId || '', proximaKm: '', hecho: [], pagoOtro: false };
+    S.mantHecho = (m.hecho || []).slice();
     abreHoja(`<h2>${m.id ? 'Mantenimiento' : 'Añadir mantenimiento'}</h2>
       <div class="seg" role="group" aria-label="Coche">${veh.map(v => `<button type="button" class="${m.vehiculo === v ? 'on' : ''}" data-acc="mantVeh" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div>
       <input type="hidden" id="tVeh" value="${esc(m.vehiculo)}">
@@ -1044,15 +1090,31 @@
       <label class="campo">Fecha<input id="tFecha" type="date" value="${esc(m.fecha)}"></label></div>
       <div class="dos"><label class="campo">Kilómetros<input id="tKm" inputmode="numeric" value="${esc(m.km)}"></label>
       <label class="campo">Importe<input id="tImp" inputmode="decimal" value="${m.importe === '' ? '' : String(num(m.importe).toFixed(2)).replace('.', ',')}"></label></div>
+      <label class="check"><input type="checkbox" id="tOtro" ${m.pagoOtro ? 'checked' : ''}> Lo pagó otra persona (se queda en el historial, pero no cuenta en tus gastos)</label>
       <label class="campo">Taller<input id="tTaller" value="${esc(m.taller)}"></label>
-      <label class="campo">Nota<input id="tNota" value="${esc(m.nota)}" placeholder="Ej.: 4 ruedas Michelin, cambio de aceite"></label>
-      <label class="campo">Próxima vez (opcional)<input id="tProx" type="date" value="${esc(m.proxima)}"></label>
-      <div class="fila-btns"><button type="button" class="mini" data-acc="proxima" data-a="1">+1 año</button><button type="button" class="mini" data-acc="proxima" data-a="2">+2 años</button><button type="button" class="mini" data-acc="proxima" data-a="4">+4 años</button></div>
+      <div class="sub">Qué se le hizo (toca los que sean):</div>
+      <div class="chips-cat" id="tHecho">${pintaHecho()}</div>
+      <label class="campo">Nota<input id="tNota" value="${esc(m.nota)}" placeholder="Ej.: 4 ruedas Michelin"></label>
+      <div class="sub" style="margin-top:4px"><b>La próxima vez</b> (lo que llegue antes)</div>
+      <div class="dos"><label class="campo">Fecha<input id="tProx" type="date" value="${esc(m.proxima)}"></label>
+      <label class="campo">A los kilómetros<input id="tProxKm" inputmode="numeric" value="${esc(m.proximaKm || '')}" placeholder="Ej.: 120000"></label></div>
+      <div class="fila-btns"><button type="button" class="mini" data-acc="proxima" data-a="1">+1 año</button><button type="button" class="mini" data-acc="proxima" data-a="2">+2 años</button><button type="button" class="mini" data-acc="proximaKm" data-k="15000">+15.000 km</button><button type="button" class="mini" data-acc="proximaKm" data-k="30000">+30.000 km</button></div>
       <input type="hidden" id="tMov" value="${esc(m.movimiento)}">
       <button class="btn" data-acc="guardaMant" data-id="${esc(m.id)}">Guardar</button>
       ${m.id ? `<button class="btn peligro" data-acc="borraMant" data-id="${esc(m.id)}">Borrar</button>` : ''}`);
   }
 
+  function pintaHecho() {
+    const extra = (S.mantHecho || []).filter(t => !TRABAJOS.includes(t));
+    return TRABAJOS.concat(extra).map(t => `<button type="button" class="mini ${S.mantHecho.includes(t) ? 'on' : ''}" data-acc="mantHecho" data-t="${esc(t)}">${esc(t)}</button>`).join('');
+  }
+  function hKmCoche(v) {
+    const kc = kmCoche(v);
+    abreHoja(`<h2>Kilómetros del ${esc(v)}</h2>
+      <div class="sub">Mira el cuentakilómetros y escribe lo que marca hoy. Con dos datos separados unos meses, Prévium calcula cuántos haces al año.</div>
+      <label class="campo">Kilómetros hoy<input id="kmHoy" inputmode="numeric" value="${kc ? Math.round(kc.estimado) : ''}"></label>
+      <button class="btn" data-acc="guardaKm" data-v="${esc(v)}">Guardar</button>`);
+  }
   function hDesglose() {
     if (oculto()) return aviso('Cantidades ocultas: toca el ojo para verlas');
     const p = previstoFinMes();
@@ -1748,9 +1810,20 @@
     nuevoMant(el) { hMantenimiento(null, el.dataset.mov); },
     mantVeh(el) { $('#tVeh').value = el.dataset.v; el.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === el)); },
     proxima(el) { const f = $('#tFecha').value || hoy(); const d = fechaD(f); d.setFullYear(d.getFullYear() + +el.dataset.a); $('#tProx').value = iso(d); },
+    proximaKm(el) { const k = +$('#tKm').value.replace(/\D/g, ''); if (!k) return aviso('Escribe antes los kilómetros de ahora'); $('#tProxKm').value = k + +el.dataset.k; },
+    mantHecho(el) { const t = el.dataset.t, i = S.mantHecho.indexOf(t); if (i >= 0) S.mantHecho.splice(i, 1); else S.mantHecho.push(t); el.classList.toggle('on', i < 0); },
+    kmCoche(el) { hKmCoche(el.dataset.v); },
+    guardaKm(el) {
+      const km = +$('#kmHoy').value.replace(/\D/g, ''); if (!km) return aviso('Escribe los kilómetros');
+      const kc = Object.assign({}, D.config.kmCoches || {}); kc[el.dataset.v] = { km, fecha: hoy() };
+      guardaConfig('kmCoches', kc); cierraHoja(); pinta(); aviso('Kilómetros guardados'); guarda();
+    },
     async guardaMant(el) {
       const m = { id: el.dataset.id || 'c-' + uid(), vehiculo: $('#tVeh').value, fecha: $('#tFecha').value || hoy(), tipo: $('#tTipo').value, km: $('#tKm').value.replace(/\D/g, ''), taller: $('#tTaller').value.trim(),
-        importe: $('#tImp').value.trim() ? num($('#tImp').value) : '', nota: $('#tNota').value.trim(), proxima: $('#tProx').value, movimiento: $('#tMov').value };
+        importe: $('#tImp').value.trim() ? num($('#tImp').value) : '', nota: $('#tNota').value.trim(), proxima: $('#tProx').value, movimiento: $('#tMov').value,
+        proximaKm: $('#tProxKm').value.replace(/\D/g, ''), hecho: (S.mantHecho || []).slice(), pagoOtro: $('#tOtro').checked };
+      if (m.proximaKm) m.proximaKm = +m.proximaKm;
+      if (m.km && m.proximaKm && m.proximaKm <= +m.km) return aviso('La próxima debe ser a más kilómetros que los de ahora');
       const i = D.mant.findIndex(x => x.id === m.id); if (i >= 0) D.mant[i] = m; else D.mant.push(m);
       S.coche = m.vehiculo;
       encola('Mantenimiento', [m]);
@@ -2009,13 +2082,14 @@
       movs, recs, reglas: [],
       mant: [
         { id: id(), vehiculo: 'Ibiza', fecha: t1, tipo: 'Ruedas', km: 86400, taller: 'Taller Hermanos García', importe: 318, nota: 'Cuatro ruedas nuevas', proxima: '', movimiento: m1.id },
-        { id: id(), vehiculo: 'Ibiza', fecha: t2, tipo: 'ITV', km: 88900, taller: 'Estación de ITV', importe: 41.2, nota: 'Favorable', proxima: sumaDias(t2, 730), movimiento: m2.id }
+        { id: id(), vehiculo: 'Ibiza', fecha: t2, tipo: 'ITV', km: 88900, taller: 'Estación de ITV', importe: 41.2, nota: 'Favorable', proxima: sumaDias(t2, 730), movimiento: m2.id, proximaKm: '', hecho: [], pagoOtro: false },
+        { id: id(), vehiculo: 'Ibiza', fecha: ymSuma(ym, -10) + '-12', tipo: 'Revisión', km: 79600, taller: 'Taller Hermanos García', importe: 189, nota: '', proxima: '', movimiento: '', proximaKm: 94600, hecho: ['Aceite', 'Filtro de aceite', 'Filtro de aire'], pagoOtro: false }
       ],
       cuentas: [
         { id: 'demo-nomina', nombre: 'Cuenta nómina', clase: 'corriente', saldoBase: 2364.18, fechaBase: h, orden: 0 },
         { id: 'demo-ahorro', nombre: 'Cuenta de ahorro', clase: 'ahorro', saldoBase: 6150, fechaBase: h, orden: 1 }
       ],
-      config: { vehiculos: ['Ibiza'], avisoImportar: false }
+      config: { vehiculos: ['Ibiza'], avisoImportar: false, kmCoches: { Ibiza: { km: 90200, fecha: ymSuma(ym, -1) + '-20' } } }
     };
   }
   async function entraDemo() {
@@ -2033,7 +2107,7 @@
     ['prevision', 'Previsión', 'Los meses cargados salen en naranja. Toca una barra para ver qué llega ese mes y por qué pesa más.'],
     ['prevision', 'Apartar', 'Abajo, cuánto pasar cada mes a tu ahorro para que los recibos grandes (seguros, IBI, gasóleo…) no te descuadren.'],
     ['buscar', 'Buscar', 'Escribe «ruedas», «ITV» o «seguro» y verás cuándo y cuánto pagaste. Sirve también para poner notas.'],
-    ['coches', 'Coches', 'El historial de cada coche: ITV, ruedas, revisiones, y cuándo toca la próxima.'],
+    ['coches', 'Coches', 'El historial de cada coche (ITV, ruedas, revisiones…) y cuándo toca la próxima, por fecha o por kilómetros.'],
     ['inicio', 'Con tus datos de verdad', 'Entra con tu cuenta de Google: Prévium crea una hoja en tu Drive que solo ves tú. Después conecta tu banco o importa tus extractos, y lo demás va solo.']
   ];
   function guia(i) {

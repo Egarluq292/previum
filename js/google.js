@@ -9,7 +9,7 @@
   const HOJAS = {
     Movimientos: ['id', 'cuenta', 'fecha', 'nombre', 'concepto', 'detalle', 'importe', 'tipo', 'categoria', 'subcategoria', 'nota', 'estado', 'recurrente', 'creado'],
     Recurrentes: ['id', 'nombre', 'tipo', 'categoria', 'subcategoria', 'cuenta', 'frecuencia', 'meses', 'dia', 'importe', 'importesMes', 'estimado', 'patron', 'avisoDias', 'vehiculo', 'activo', 'ajustes'],
-    Mantenimiento: ['id', 'vehiculo', 'fecha', 'tipo', 'km', 'taller', 'importe', 'nota', 'proxima', 'movimiento'],
+    Mantenimiento: ['id', 'vehiculo', 'fecha', 'tipo', 'km', 'taller', 'importe', 'nota', 'proxima', 'movimiento', 'proximaKm', 'hecho', 'pagoOtro'],
     Reglas: ['patron', 'tipo', 'categoria', 'subcategoria'],
     Cuentas: ['id', 'nombre', 'clase', 'saldoBase', 'fechaBase', 'orden'],
     Config: ['clave', 'valor']

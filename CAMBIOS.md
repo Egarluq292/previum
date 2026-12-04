@@ -1,5 +1,11 @@
 # Cambios
 
+## 1.7.0 · 5 de diciembre de 2026
+- El buscador mira también el historial de los coches («rueda», «aceite», «ITV»…).
+- Próxima revisión por kilómetros: cada coche guarda sus kilómetros, Prévium calcula cuántos haces al año y estima cuándo toca.
+- «Lo pagó otra persona»: queda en el historial del coche, pero no cuenta en tus gastos.
+- Cada anotación guarda qué se le hizo (aceite, filtros, pastillas…).
+
 ## 1.6.1 · 4 de diciembre de 2026
 - Modo de prueba: el bazar de ejemplo ya viene categorizado.
 
