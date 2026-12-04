@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.4.2 · 4 de diciembre de 2026
+- Borrar pide un segundo toque de confirmación y, después, deja «Deshacer» durante 8 segundos (recibos, apuntes, mantenimientos, reglas, categorías y sugerencias descartadas). Desconectar un banco y unir cuentas también piden confirmación.
+
 ## 1.4.1 · 4 de diciembre de 2026
 - Las nóminas detectadas llevan el nombre real de su cuenta (antes, una nómina de BBVA conectada por el banco podía salir como «ING»).
 

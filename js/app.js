@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.4.1';
+  const APP_VERSION = '1.4.2';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -280,7 +280,24 @@
 
   // ---------- Interfaz: utilidades ----------
   let tToast;
-  function aviso(t) { const el = $('#toast'); el.textContent = t; el.classList.remove('oculto'); clearTimeout(tToast); tToast = setTimeout(() => el.classList.add('oculto'), 3200); }
+  function aviso(t) { const el = $('#toast'); S.deshacer = null; el.textContent = t; el.classList.remove('oculto'); clearTimeout(tToast); tToast = setTimeout(() => el.classList.add('oculto'), 3200); }
+  // Aviso con «Deshacer» durante 8 segundos.
+  function avisoDeshacer(t, fn) {
+    const el = $('#toast');
+    el.innerHTML = `<span>${esc(t)}</span><button data-acc="deshacer" style="margin-left:12px;border:0;background:#2E5A24;color:#F2F4F2;border-radius:10px;padding:6px 12px;font:600 14px 'Outfit',sans-serif">Deshacer</button>`;
+    el.style.display = 'flex'; el.style.alignItems = 'center';
+    el.classList.remove('oculto'); S.deshacer = fn;
+    clearTimeout(tToast); tToast = setTimeout(() => { el.classList.add('oculto'); S.deshacer = null; }, 8000);
+  }
+  // Primer toque: pide confirmación en el propio botón. Segundo toque (en 4 s): borra.
+  function confirmado(el) {
+    if (el.dataset.seguro) return true;
+    el.dataset.seguro = '1';
+    const antes = el.textContent;
+    el.textContent = 'Pulsa otra vez para borrar';
+    setTimeout(() => { if (el.isConnected) { delete el.dataset.seguro; el.textContent = antes; } }, 4000);
+    return false;
+  }
   const ICO = {
     buscar: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>',
     ajustes: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>',
@@ -1250,6 +1267,12 @@
     nuevo(el) { hNuevo(el.dataset.tipo); },
     importar: hImportar,
     guardaImport: guardaImportacion,
+    deshacer() {
+      const fn = S.deshacer; if (!fn) return;
+      S.deshacer = null; fn();
+      $('#toast').classList.add('oculto');
+      pinta(); aviso('Deshecho'); guarda();
+    },
     configBanco: hConfigBanco,
     async guardaConfigBanco() {
       const c = await PB.config();
@@ -1308,7 +1331,7 @@
       cierraHoja(); aviso('Trayendo movimientos…');
       await sincronizaBanco(true);
     },
-    async quitaBanco(el) { await PB.quitaSesion(el.dataset.id); aviso('Banco desconectado'); await bandaBanco(); pinta(); },
+    async quitaBanco(el) { if (!confirmado(el)) return; await PB.quitaSesion(el.dataset.id); aviso('Banco desconectado'); await bandaBanco(); pinta(); },
     async sincBanco() { aviso('Actualizando…'); await sincronizaBanco(true); pinta(); },
     confirmaNombre(el) {
       const n = S.nuevo; if (!n) return;
@@ -1341,10 +1364,12 @@
       const tipo = el.dataset.tipo, cat = el.dataset.cat, sub = el.dataset.sub;
       const extra = JSON.parse(JSON.stringify(D.config.categoriasExtra || {}));
       if (!extra[tipo] || !extra[tipo][cat]) return;
+      if (!confirmado(el)) return;
+      const antes = JSON.parse(JSON.stringify(D.config.categoriasExtra || {}));
       const usados = D.movs.filter(m => m.categoria === cat && (sub ? m.subcategoria === sub : true)).length;
       if (sub) extra[tipo][cat] = extra[tipo][cat].filter(x => x !== sub); else delete extra[tipo][cat];
       guardaConfig('categoriasExtra', extra); guarda(); pinta();
-      aviso(usados ? 'Quitada de la lista; ' + usados + ' movimiento(s) la conservan' : 'Quitada');
+      avisoDeshacer(usados ? 'Quitada; ' + usados + ' movimiento(s) la conservan' : 'Quitada', () => guardaConfig('categoriasExtra', antes));
     },
     nuevaCatAjustes() {
       abreHoja(`<h2>Nueva categoría o subcategoría</h2>
@@ -1389,7 +1414,12 @@
       cierraHoja(); pinta(); aviso(cambiados.length > 1 ? 'Guardado en ' + cambiados.length + ' movimientos' : 'Guardado');
       guarda();
     },
-    async borraMov(el) { D.movs = D.movs.filter(m => m.id !== el.dataset.id); encolaBorrar('Movimientos', [el.dataset.id]); cierraHoja(); pinta(); guarda(); },
+    async borraMov(el) {
+      if (!confirmado(el)) return;
+      const m = D.movs.find(x => x.id === el.dataset.id); if (!m) return;
+      D.movs = D.movs.filter(x => x !== m); encolaBorrar('Movimientos', [m.id]); cierraHoja(); pinta(); guarda();
+      avisoDeshacer('Apunte borrado', () => { D.movs.push(m); encola('Movimientos', [m]); });
+    },
     async guardaNuevo(el) {
       const imp = Math.abs(num($('#nImp').value));
       if (!imp) return aviso('Escribe el importe');
@@ -1417,11 +1447,17 @@
       cierraHoja(); pinta(); aviso('Guardado'); guarda();
     },
     async borraRec(el) {
+      if (!confirmado(el)) return;
       const id = el.dataset.id;
-      D.recs = D.recs.filter(r => r.id !== id);
+      const r = D.recs.find(x => x.id === id); if (!r) return;
+      D.recs = D.recs.filter(x => x.id !== id);
       const sueltos = D.movs.filter(m => m.recurrente === id); sueltos.forEach(m => { m.recurrente = ''; });
       encolaBorrar('Recurrentes', [id]); encola('Movimientos', sueltos);
       cierraHoja(); pinta(); guarda();
+      avisoDeshacer('«' + r.nombre + '» borrado', () => {
+        D.recs.push(r); sueltos.forEach(m => { m.recurrente = id; });
+        encola('Recurrentes', [filaRec(r)]); encola('Movimientos', sueltos);
+      });
     },
     async confirmaMes(el) {
       const r = D.recs.find(x => x.id === el.dataset.id); if (!r) return;
@@ -1447,9 +1483,11 @@
     },
     async descartaSug(el) {
       const p = S.sugs[+el.dataset.i]; if (!p) return;
-      guardaConfig('descartados', (D.config.descartados || []).concat([p.patron]));
+      const antes = (D.config.descartados || []).slice();
+      guardaConfig('descartados', antes.concat([p.patron]));
       el.closest('section').remove(); guarda(); pinta();
       if (!document.querySelector('[data-acc="aceptaSug"]')) cierraHoja();
+      avisoDeshacer('Sugerencia descartada', () => { guardaConfig('descartados', antes); });
     },
     async aceptaTodas() {
       document.querySelectorAll('[data-acc="aceptaSug"]').forEach(b => ACC.aceptaSug(b, true));
@@ -1476,11 +1514,17 @@
       if (m.movimiento) { const mv = D.movs.find(x => x.id === m.movimiento); if (mv && !mv.nota) { mv.nota = m.tipo + (m.nota ? ': ' + m.nota : '') + ' · ' + m.vehiculo; encola('Movimientos', [mv]); } }
       cierraHoja(); pinta(); aviso('Guardado en el historial'); guarda();
     },
-    async borraMant(el) { D.mant = D.mant.filter(m => m.id !== el.dataset.id); encolaBorrar('Mantenimiento', [el.dataset.id]); cierraHoja(); pinta(); guarda(); },
+    async borraMant(el) {
+      if (!confirmado(el)) return;
+      const m = D.mant.find(x => x.id === el.dataset.id); if (!m) return;
+      D.mant = D.mant.filter(x => x !== m); encolaBorrar('Mantenimiento', [m.id]); cierraHoja(); pinta(); guarda();
+      avisoDeshacer('Anotación borrada', () => { D.mant.push(m); encola('Mantenimiento', [m]); });
+    },
     verCuenta(el) { hCuenta(cuenta(el.dataset.id)); },
     async unirCuentas(el) {
       const destino = $('#cUnir').value;
       if (!destino) return aviso('Elige con qué cuenta se une');
+      if (!el.dataset.seguro) { el.dataset.seguro = '1'; el.textContent = 'Pulsa otra vez para unir (no se puede deshacer)'; setTimeout(() => { if (el.isConnected) { delete el.dataset.seguro; el.textContent = 'Unir'; } }, 5000); return; }
       el.disabled = true; el.textContent = 'Uniendo…';
       const r = await uneCuentas(el.dataset.id, destino);
       cierraHoja(); pinta();
@@ -1512,7 +1556,12 @@
       if (!v.length) return aviso('Escribe al menos un coche');
       guardaConfig('vehiculos', v); cierraHoja(); aviso('Guardado'); guarda(); pinta();
     },
-    borraRegla(el) { D.reglas = D.reglas.filter(r => r.patron !== el.dataset.p); encolaBorrar('Reglas', [el.dataset.p]); pinta(); guarda(); },
+    borraRegla(el) {
+      if (!confirmado(el)) return;
+      const r = D.reglas.find(x => x.patron === el.dataset.p); if (!r) return;
+      D.reglas = D.reglas.filter(x => x !== r); encolaBorrar('Reglas', [r.patron]); pinta(); guarda();
+      avisoDeshacer('Regla quitada', () => { D.reglas.push(r); encola('Reglas', [r]); });
+    },
     async recargar() { aviso('Recargando…'); await descarga(); aviso(S.sinConexion ? 'Sin conexión' : 'Datos al día'); },
     copia() {
       const blob = new Blob([JSON.stringify(D, null, 1)], { type: 'application/json' });
