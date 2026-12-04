@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.4.3';
+  const APP_VERSION = '1.5.0';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -160,6 +160,7 @@
       if (!PG.G.hoja) await PG.preparaHoja(S.cfg.hoja);
       if (cola.length) await vaciaCola();
       D = desdeHoja(await PG.todo()); await persiste(); S.sinConexion = false; S.sinSesion = false;
+      reparaEnlaces();
     } catch (e) { if (e.sinSesion) S.sinSesion = true; else S.sinConexion = true; }
     pinta();
   }
@@ -236,14 +237,76 @@
     const tit = (D.config.titulares || []).concat(titularExtra ? [titularExtra] : []);
     return P.categoriza(m, D.reglas, tit);
   }
+  // Un recibo con cuenta asignada solo se une a movimientos de esa cuenta (evita mezclar la nómina de un banco con la de otro).
+  const encaja = (m, r) => r.activo && (!r.cuenta || !m.cuenta || r.cuenta === m.cuenta) && P.coincideRecurrente(m, r);
   function enlazaRecurrentes(movs) {
     const cambiados = [];
-    movs.forEach(m => {
+    movs.slice().sort((a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0).forEach(m => {
       if (m.recurrente || m.tipo === 'traspaso') return;
-      const r = D.recs.find(r => r.activo && P.coincideRecurrente(m, r));
-      if (r) { m.recurrente = r.id; cambiados.push(m); }
+      const r = D.recs.find(r => encaja(m, r));
+      if (r) { m.recurrente = r.id; cambiados.push(m); aprende(m, r); }
     });
     return cambiados;
+  }
+  // Movimientos unidos a un fijo de otra cuenta (p. ej., la nómina de ING unida a la de BBVA): se vuelven a unir bien.
+  function reparaEnlaces() {
+    const c = [];
+    D.movs.forEach(m => {
+      const r = m.recurrente && D.recs.find(x => x.id === m.recurrente);
+      if (r && r.cuenta && m.cuenta && r.cuenta !== m.cuenta) { const otro = D.recs.find(x => encaja(m, x)); m.recurrente = otro ? otro.id : ''; c.push(m); }
+    });
+    if (c.length) { encola('Movimientos', c); persiste(); guarda(); }
+  }
+  // Cuando llega un recibo de verdad, la previsión se queda con su importe real (solo con movimientos recientes).
+  function aprende(m, r) {
+    if (difDias(m.fecha, hoy()) > 45) return;
+    const real = Math.round(Math.abs(m.importe) * 100) / 100, mes = +m.fecha.slice(5, 7), ym = ymDe(m.fecha);
+    if (r.ajustes && r.ajustes[ym] != null) return; // ese mes ya lo confirmaste tú
+    if (r.frecuencia !== 'mensual' && !(r.meses || []).includes(mes)) return;
+    r.importesMes = r.importesMes || {};
+    const propio = r.importesMes[mes] != null && r.importesMes[mes] !== '';
+    const antes = propio ? num(r.importesMes[mes]) : r.importe;
+    if (Math.abs(antes - real) < 0.01) { if (r.estimado && r.frecuencia !== 'mensual') { r.estimado = false; encola('Recurrentes', [filaRec(r)]); } return; }
+    const salto = antes ? Math.abs(real - antes) / antes : 1;
+    // Un mes que se sale mucho (paga extra, recibo de invierno) se guarda para ese mes; si no, cambia el importe habitual.
+    if (propio || (r.frecuencia === 'mensual' && salto > 0.4) || (r.frecuencia !== 'mensual' && (r.meses || []).length > 1 && salto > 0.4)) r.importesMes[mes] = real;
+    else r.importe = real;
+    encola('Recurrentes', [filaRec(r)]);
+    if (!r.estimado && salto > 0.05 && Math.abs(real - antes) >= 2 && D.movs.some(x => x !== m && x.recurrente === r.id)) {
+      const avs = (D.config.avisosRec || []).filter(a => a.id !== r.id);
+      avs.push({ id: r.id, nombre: r.nombre, tipo: r.tipo, antes, ahora: real, fecha: m.fecha });
+      guardaConfig('avisosRec', avs.slice(-6));
+    }
+  }
+  // Recibos que ya deberían haber llegado y no han llegado (solo si ya hay movimientos posteriores en esa cuenta).
+  function retrasados() {
+    const h = hoy();
+    return ocurrencias(ymSuma(ymDe(h), -1) + '-01', h).filter(o => {
+      if (o.pago || o.estado !== 'retrasado' || o.r.estimado && o.r.tipo === 'gasto' && o.importe < 1) return false;
+      const ult = D.movs.reduce((u, m) => m.estado !== 'provisional' && (!o.r.cuenta || m.cuenta === o.r.cuenta) && m.fecha > u ? m.fecha : u, '');
+      return ult && difDias(o.fecha, ult) >= 3 && !(D.config.retrasoVisto || []).includes(o.clave);
+    });
+  }
+  // Dos fijos que parecen el mismo (mismo tipo, cuenta, día e importe parecidos).
+  function duplicados() {
+    const vistos = D.config.noDuplicados || [], res = [];
+    const act = D.recs.filter(r => r.activo);
+    act.forEach((a, i) => act.slice(i + 1).forEach(b => {
+      if (a.tipo !== b.tipo || a.frecuencia !== b.frecuencia || (a.cuenta && b.cuenta && a.cuenta !== b.cuenta)) return;
+      if (a.frecuencia !== 'mensual' && JSON.stringify((a.meses || []).slice().sort()) !== JSON.stringify((b.meses || []).slice().sort())) return;
+      if (Math.abs((a.dia || 1) - (b.dia || 1)) > 3) return;
+      const ia = Math.abs(a.importe), ib = Math.abs(b.importe);
+      if (!ia || !ib || Math.abs(ia - ib) / Math.max(ia, ib) > 0.1) return;
+      const k = [a.id, b.id].sort().join('|');
+      if (!vistos.includes(k)) res.push({ a, b, k });
+    }));
+    return res;
+  }
+  function htmlAvisosRecibos() {
+    const dup = duplicados().slice(0, 1).map(d => `<div class="banda" style="flex-wrap:wrap"><span>«${esc(d.a.nombre)}» y «${esc(d.b.nombre)}» parecen el mismo y saldrían dos veces en la previsión.</span><span class="fila-btns"><button class="mini on" data-acc="uneRecs" data-a="${esc(d.a.id)}" data-b="${esc(d.b.id)}">Dejar uno</button><button class="mini" data-acc="noDuplicado" data-k="${esc(d.k)}">Son distintos</button></span></div>`);
+    const sub = (D.config.avisosRec || []).map(a => `<div class="banda"><span>${esc(a.nombre)}: ${a.ahora > a.antes ? (a.tipo === 'ingreso' ? 'has cobrado' : 'ha subido a') : (a.tipo === 'ingreso' ? 'has cobrado' : 'ha bajado a')} ${euros(a.ahora)} (antes ${euros(a.antes)}). He actualizado la previsión.</span><button class="mini" data-acc="vistoAvisoRec" data-id="${esc(a.id)}">Vale</button></div>`);
+    const ret = retrasados().slice(0, 2).map(o => `<div class="banda"><span>${esc(o.r.nombre)} ${o.r.tipo === 'ingreso' ? 'debía llegar' : 'debía cobrarse'} el ${fechaCorta(o.fecha)} y aún no aparece en el banco.</span><span class="fila-btns"><button class="mini" data-acc="verRec" data-id="${esc(o.r.id)}" data-ym="${o.ym}">Ver</button><button class="mini" data-acc="vistoRetraso" data-k="${esc(o.clave)}">Vale</button></span></div>`);
+    return dup.concat(sub, ret).join('');
   }
   function sugerencias() {
     const descartados = new Set(D.config.descartados || []);
@@ -263,7 +326,7 @@
     const eventos = ocurrencias(h, sumaDias(h, 120)).filter(o => o.r.tipo === 'gasto' && !o.pago).map(o => ({
       clave: o.clave, fecha: o.fecha,
       titulo: o.r.nombre + ' · ' + (o.estimado ? '≈ ' : '') + euros(o.importe),
-      descripcion: o.r.categoria + ' › ' + o.r.subcategoria + (o.estimado ? '\nImporte estimado.' : ''),
+      descripcion: o.r.categoria + ' › ' + o.r.subcategoria + (o.estimado ? '\nImporte aproximado.' : ''),
       avisoDias: o.r.avisoDias || D.config.avisoDias || 3 }));
     const datos = { eventos, importar: D.config.avisoImportar === false ? null : { dia: 'MONDAY', hora: 18 } };
     const firma = JSON.stringify(datos);
@@ -303,6 +366,7 @@
     ajustes: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>',
     menos: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>',
     mas: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    actualizar: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>',
     importar: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>',
     hucha: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11a7 6 0 0 1 13-2h2v4l-2 1v3h-3v-2H9v2H6v-3a6 6 0 0 1-2-3z"/><path d="M10 6h4"/></svg>',
     atras: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -316,7 +380,7 @@
       <span class="imp ${m.importe > 0 ? 'pos' : ''}">${euros(m.importe, m.importe > 0)}</span></button>`;
   const filaOcu = o => `<button class="fila" data-acc="verRec" data-id="${esc(o.r.id)}" data-ym="${o.ym}">
       <span class="fecha-b"><b>${+o.fecha.slice(8)}</b><small>${MES3[+o.fecha.slice(5, 7) - 1]}</small></span>
-      <span class="cuerpo"><span class="tit">${esc(o.r.nombre)}</span><span class="sub ${o.estado === 'retrasado' || o.estimado ? 'aviso' : o.pago ? 'ok' : ''}" style="display:block">${o.pago ? 'Pagado · ' + fechaCorta(o.pago.fecha) : o.estado === 'retrasado' ? 'Aún no ha pasado por el banco' : o.estimado ? 'Estimado · por confirmar' : esc(o.r.categoria + ' › ' + o.r.subcategoria)}</span></span>
+      <span class="cuerpo"><span class="tit">${esc(o.r.nombre)}</span><span class="sub ${o.estado === 'retrasado' || o.estimado ? 'aviso' : o.pago ? 'ok' : ''}" style="display:block">${o.pago ? 'Pagado · ' + fechaCorta(o.pago.fecha) : o.estado === 'retrasado' ? 'Aún no ha pasado por el banco' : o.estimado ? 'Aproximado: se ajusta cuando llegue' : esc(o.r.categoria + ' › ' + o.r.subcategoria)}</span></span>
       <span class="imp ${o.r.tipo === 'ingreso' ? 'pos' : ''}">${o.estimado ? '≈ ' : ''}${o.r.tipo === 'ingreso' ? '+' : ''}${euros(o.pago ? Math.abs(o.pago.importe) : o.importe)}</span></button>`;
 
   // Categorías: las de serie más las que crea cada usuario (se guardan en su hoja, en Config › categoriasExtra).
@@ -411,14 +475,14 @@
       <div class="saldo">
         <div class="lbl">Saldo hoy · ${fechaD(h).getDate()} de ${MESES[fechaD(h).getMonth()]}</div>
         <div class="cifra">${D.cuentas.length ? euros(p.saldo) : '—'}</div>
-        <button class="chip-previsto" data-acc="desglose"><span>Previsto a fin de mes</span><span>${D.cuentas.length ? euros(p.total) : '—'}</span></button>
-        <div class="nota">${p.recibos > 0 ? 'Faltan por pasar ' + euros(p.recibos) + ' en recibos' : D.recs.length ? 'No quedan recibos este mes' : 'Importa tus extractos para empezar'}</div>
+        <button class="chip-previsto" data-acc="desglose"><span>Te quedará a fin de mes</span><span>${D.cuentas.length ? euros(p.total) : '—'}</span></button>
+        <div class="nota">${p.recibos > 0 ? 'Aún faltan ' + euros(p.recibos) + ' en recibos este mes · Toca la cifra para ver el cálculo' : D.recs.length ? 'No quedan recibos este mes' : (S.hayBanco ? 'Toca Actualizar para traer tus movimientos' : 'Importa tus extractos para empezar')}</div>
       </div>
       <div class="acciones">
         <button class="accion" data-acc="nuevo" data-tipo="gasto"><i>${ICO.menos}</i>Gasto</button>
         <button class="accion" data-acc="nuevo" data-tipo="ingreso"><i>${ICO.mas}</i>Ingreso</button>
-        <button class="accion" data-acc="importar"><i>${ICO.importar}</i>Importar</button>
-        <button class="accion" data-acc="ir" data-v="prevision"><i>${ICO.hucha}</i>Hucha</button>
+        ${S.hayBanco ? `<button class="accion" data-acc="sincBanco"><i>${ICO.actualizar}</i>Actualizar</button>` : `<button class="accion" data-acc="importar"><i>${ICO.importar}</i>Importar</button>`}
+        <button class="accion" data-acc="ir" data-v="prevision"><i>${ICO.hucha}</i>Apartar</button>
       </div>
     </div>
     <div class="pagina">
@@ -426,7 +490,8 @@
       ${htmlAvisosBanco()}
       ${p.falta.length ? `<div class="banda"><span>Falta el saldo de ${p.falta.map(c => esc(c.nombre)).join(' y ')}: sin él, el saldo no es completo.</span><button class="mini" data-acc="ir" data-v="ajustes">Poner</button></div>` : ''}
       ${instalar ? `<div class="banda"><span>${S.instalable ? 'Instala Prévium para abrirla como una app.' : 'Para instalarla: menú del navegador › «Añadir a pantalla de inicio».'}</span>${S.instalable ? '<button class="mini on" data-acc="instalar">Instalar</button>' : '<button class="mini" data-acc="noInstalar">Ocultar</button>'}</div>` : ''}
-      ${sug ? `<div class="banda"><span>He detectado ${sug} recibo(s) que se repiten.</span><button class="mini on" data-acc="sugerencias">Revisar</button></div>` : ''}
+      ${htmlAvisosRecibos()}
+      ${sug ? `<div class="banda"><span>${sug === 1 ? 'Hay 1 pago o cobro que se repite' : 'Hay ' + sug + ' pagos o cobros que se repiten'}. ¿Los añado a la previsión?</span><button class="mini on" data-acc="sugerencias">Ver</button></div>` : ''}
       <section class="tarjeta lista">
         <div class="t-cab"><h2>Próximos recibos</h2><a href="#" data-acc="ir" data-v="prevision">Ver previsión</a></div>
         <div class="sub">Próximos 30 días</div>
@@ -434,7 +499,7 @@
       </section>
       <section class="tarjeta lista">
         <div class="t-cab"><h2>Últimos movimientos</h2><a href="#" data-acc="ir" data-v="buscar">Ver todos</a></div>
-        ${sinCat ? `<button class="fila" data-acc="sinCategoria"><span class="cuerpo"><span class="tit aviso">${sinCat} movimiento(s) sin categoría</span><span class="sub" style="display:block">Asígnalos una vez y Prévium lo recordará</span></span>${ICO.der}</button>` : ''}
+        ${sinCat ? `<button class="fila" data-acc="sinCategoria"><span class="cuerpo"><span class="tit aviso">${sinCat} movimiento(s) sin categoría</span><span class="sub" style="display:block">Toca uno, elige la categoría y los parecidos se ordenan solos</span></span>${ICO.der}</button>` : ''}
         ${ult.length ? ult.map(filaMov).join('') : '<div class="vacio">Sin movimientos todavía</div>'}
       </section>
     </div>`;
@@ -469,11 +534,13 @@
         ${[[30, '30 días'], [90, '3 meses'], [365, '12 meses']].map(([v, t]) => `<button class="${S.rango === v ? 'on' : ''}" data-acc="rango" data-v="${v}">${t}</button>`).join('')}
       </div>
       <section class="tarjeta">
-        <div class="t-cab"><h2>Hucha de irregulares</h2><span class="sub">${esc(nombreMes(ym0))}</span></div>
-        ${hu.irr.length ? `<div style="display:flex;align-items:baseline;gap:8px;margin-top:8px"><span style="font-size:30px;font-weight:700">${eurosCorto(hu.mensual)}</span><span class="sub" style="font-size:13px;color:#C9D6C5">para apartar cada mes</span></div>
+        <div class="t-cab"><h2>Apartar para recibos grandes</h2><span class="sub">${esc(nombreMes(ym0))}</span></div>
+        ${hu.irr.length ? `<div style="display:flex;align-items:baseline;gap:8px;margin-top:8px"><span style="font-size:30px;font-weight:700">${eurosCorto(hu.mensual)}</span><span class="sub" style="font-size:13px;color:#C9D6C5">al mes</span></div>
+        <div class="sub" style="margin-top:4px">Seguros, IBI, gasóleo… no llegan todos los meses. Si pasas esto a tu cuenta de ahorro cada mes, cuando lleguen ya tendrás el dinero.</div>
         <div class="progreso"><i style="width:${pct}%"></i></div>
-        <div class="sub" style="display:flex;justify-content:space-between;margin-top:6px"><span>Apartado este mes: ${euros(apartado)}</span><span>${rescatado ? '<span class="aviso">Rescatado: ' + euros(rescatado) + '</span>' : apartado >= hu.mensual ? '<span class="ok">Cubierto</span>' : 'Faltan ' + euros(hu.mensual - apartado)}</span></div>
-        <div class="sub" style="margin-top:10px">${esc(hu.irr.length)} recibos irregulares suman ${euros(hu.anual)} al año${hu.ahorro != null ? ' · En ahorro: ' + euros(hu.ahorro) : ''}</div>`
+        <div class="sub" style="display:flex;justify-content:space-between;margin-top:6px"><span>Pasado al ahorro este mes: ${euros(apartado)}</span><span>${rescatado ? '<span class="aviso">Sacado del ahorro: ' + euros(rescatado) + '</span>' : apartado >= hu.mensual ? '<span class="ok">Hecho</span>' : 'Faltan ' + euros(hu.mensual - apartado)}</span></div>
+        <div class="sub" style="margin-top:10px">Son ${hu.irr.length === 1 ? '1 recibo' : esc(hu.irr.length) + ' recibos'} que no llegan todos los meses: ${euros(hu.anual)} al año en total${hu.ahorro != null ? '. Tienes ' + euros(hu.ahorro) + ' en ahorro' : ''}.</div>
+        <details class="cuales"><summary>Ver cuáles</summary>${hu.irr.slice().sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map(r => `<button class="fila" data-acc="verRec" data-id="${esc(r.id)}"><span class="cuerpo"><span class="tit">${esc(r.nombre)}</span><span class="sub" style="display:block">${r.meses.slice().sort((a, b) => a - b).map(m => MES3[m - 1]).join(', ')}</span></span><span class="imp">${euros(r.meses.reduce((t, m) => t + (r.importesMes && r.importesMes[m] != null ? num(r.importesMes[m]) : r.importe), 0))}/año</span></button>`).join('')}</details>`
         : '<div class="vacio">Cuando aceptes recibos anuales o de algunos meses (seguros, IBI, gasóleo…), aquí verás cuánto apartar cada mes.</div>'}
       </section>
       <section class="tarjeta">
@@ -781,15 +848,25 @@
       <div class="sub">${esc(c ? c.nombre : 'Sin cuenta')}${m.estado === 'provisional' ? ' · <span class="aviso">Provisional</span>' : ''}${r ? ' · Recibo: ' + esc(r.nombre) : ''}<br>${esc([m.concepto, m.detalle].filter(Boolean).join(' · '))}</div>
       <div class="seg" role="group" aria-label="Tipo">${['gasto', 'ingreso', 'traspaso'].map(t => `<button type="button" class="${tipo === t ? 'on' : ''}" data-acc="tipoMov" data-t="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
       <input type="hidden" id="mTipo" value="${tipo}">
+      ${tipo !== 'traspaso' ? `<div class="sub">${m.subcategoria === 'Varios' ? 'Elige la categoría con un toque (los parecidos se ordenan solos):' : 'Cambiar con un toque:'}</div>
+      <div class="chips-cat">${habituales(tipo, m).map(([c, sc]) => `<button type="button" class="mini ${c === m.categoria && sc === m.subcategoria ? 'on' : ''}" data-acc="catRapida" data-id="${esc(m.id)}" data-c="${esc(c)}" data-s="${esc(sc)}">${esc(sc === c ? c : c + ' › ' + sc)}</button>`).join('')}</div>
+      <div class="sub">¿No está? Elígela aquí abajo:</div>` : ''}
       <div class="dos"><label class="campo">Categoría<select id="mCat">${opcionesCat(tipo, m.categoria)}</select></label>
       <label class="campo">Subcategoría<select id="mSub">${opcionesSub(tipo, m.categoria, m.subcategoria)}</select></label></div>
       <label class="campo">Nota (para encontrarlo luego)<input id="mNota" value="${esc(m.nota)}" placeholder="Ej.: ruedas delanteras, revisión 60.000 km"></label>
-      ${clave ? `<label class="check"><input type="checkbox" id="mRegla"> Aplicar a todos los parecidos («${esc(clave)}»)</label>` : ''}
+      ${clave ? `<label class="check"><input type="checkbox" id="mRegla" ${m.subcategoria === 'Varios' ? 'checked' : ''}> Aplicar a todos los parecidos («${esc(clave)}»)</label>` : ''}
       <button class="btn" data-acc="guardaMov" data-id="${esc(m.id)}">Guardar</button>
       ${m.categoria === 'Coche' || /itv|taller|ruedas|revis/i.test(m.nota || '') ? `<button class="btn sec" data-acc="nuevoMant" data-mov="${esc(m.id)}">Añadir al historial de un coche</button>` : ''}
       ${m.estado === 'provisional' ? `<button class="btn peligro" data-acc="borraMov" data-id="${esc(m.id)}">Borrar</button>` : ''}`);
   }
 
+  // Las categorías que más usas (y, primero, la que suele tener un concepto parecido).
+  function habituales(tipo, m) {
+    const cuenta = {};
+    D.movs.forEach(x => { if (x.tipo === tipo && x.subcategoria && x.subcategoria !== 'Varios') { const k = x.categoria + '\u0000' + x.subcategoria; cuenta[k] = (cuenta[k] || 0) + 1; } });
+    const top = Object.entries(cuenta).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k]) => k.split('\u0000'));
+    return top;
+  }
   function hNuevo(tipo) {
     const cs = D.cuentas.filter(c => c.clase !== 'ahorro');
     const cat = tipo === 'gasto' ? 'Alimentación' : 'Ingresos';
@@ -814,7 +891,7 @@
     S.edRec = JSON.parse(JSON.stringify(r));
     abreHoja(`<h2>${nuevo ? 'Nuevo recibo o ingreso fijo' : esc(r.nombre)}</h2>
       ${o ? `<section class="tarjeta" style="background:#1A1E20;display:flex;flex-direction:column;gap:10px">
-        <div class="t-cab"><h2 style="font-size:15px">${esc(nombreMes(ym))} ${ym.slice(0, 4)}</h2><span class="sub ${o.pago ? 'ok' : o.estimado ? 'aviso' : ''}">${o.pago ? 'Pagado el ' + fechaCorta(o.pago.fecha) : o.estimado ? 'Estimado' : 'Previsto el ' + fechaCorta(o.fecha)}</span></div>
+        <div class="t-cab"><h2 style="font-size:15px">${esc(nombreMes(ym))} ${ym.slice(0, 4)}</h2><span class="sub ${o.pago ? 'ok' : o.estimado ? 'aviso' : ''}">${o.pago ? 'Pagado el ' + fechaCorta(o.pago.fecha) : o.estimado ? 'Aproximado' : 'Previsto el ' + fechaCorta(o.fecha)}</span></div>
         ${o.pago ? `<div>${euros(o.pago.importe)}</div>` : `<div class="dos" style="align-items:end"><label class="campo">Importe de este mes<input id="rMesImp" inputmode="decimal" value="${String(o.importe.toFixed(2)).replace('.', ',')}"></label><button class="btn" data-acc="confirmaMes" data-id="${esc(r.id)}" data-ym="${ym}">Confirmar</button></div>`}
       </section>` : ''}
       <label class="campo">Nombre<input id="rNom" value="${esc(r.nombre)}" placeholder="Ej.: Seguro del coche"></label>
@@ -826,7 +903,7 @@
       <div id="rMeses">${pintaMesesRec()}</div>
       <div class="dos"><label class="campo">Día del mes<input id="rDia" type="number" inputmode="numeric" min="1" max="31" value="${r.dia}"></label>
       <label class="campo">Importe habitual<input id="rImp" inputmode="decimal" value="${String((r.importe || 0).toFixed(2)).replace('.', ',')}"></label></div>
-      <label class="check"><input type="checkbox" id="rEst" ${r.estimado ? 'checked' : ''}> El importe varía (se muestra como estimado)</label>
+      <label class="check"><input type="checkbox" id="rEst" ${r.estimado ? 'checked' : ''}> El importe cambia de un mes a otro (se muestra como aproximado)</label>
       <div class="dos"><label class="campo">Avisar días antes<input id="rAviso" type="number" inputmode="numeric" min="1" max="28" placeholder="${esc(D.config.avisoDias || 3)}" value="${r.avisoDias || ''}"></label>
       <label class="campo">Coche<select id="rVeh"><option value="">Ninguno</option>${veh.map(v => `<option ${r.vehiculo === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label></div>
       <label class="campo">Texto para reconocerlo en el banco<input id="rPat" value="${esc(r.patron)}" placeholder="Ej.: helvetia"></label>
@@ -890,7 +967,8 @@
   function hDesglose() {
     const p = previstoFinMes();
     const linea = (t, v, cl) => `<div class="fila"><span class="cuerpo"><span class="tit envuelve">${t}</span></span><span class="imp ${cl || ''}">${v}</span></div>`;
-    abreHoja(`<h2>Previsto a fin de mes</h2>
+    abreHoja(`<h2>Cuánto te quedará a fin de mes</h2>
+      <div class="sub">Lo que tienes hoy, más lo que te falta por cobrar, menos los recibos que faltan y lo que sueles gastar en el día a día.</div>
       <section class="tarjeta lista" style="background:#1A1E20">
         ${linea('Saldo de tus cuentas' + (p.desde ? ' <span class="sub">(datos hasta el ' + fechaCorta(p.desde) + ')</span>' : ''), euros(p.saldo))}
         ${linea('Ingresos fijos que faltan', euros(p.ingresos, true), 'pos')}
@@ -910,7 +988,7 @@
     const s = c.id ? saldoCuenta(c) : null;
     abreHoja(`<h2>${nueva ? 'Nueva cuenta' : esc(c.nombre)}</h2>
       <label class="campo">Nombre<input id="cNom" value="${esc(c.nombre)}" placeholder="Ej.: Cuenta Naranja"></label>
-      <label class="campo">Tipo<select id="cClase"><option value="corriente" ${c.clase !== 'ahorro' ? 'selected' : ''}>Corriente (cuenta en el saldo de hoy)</option><option value="ahorro" ${c.clase === 'ahorro' ? 'selected' : ''}>Ahorro (aparte, en la hucha)</option></select></label>
+      <label class="campo">Tipo<select id="cClase"><option value="corriente" ${c.clase !== 'ahorro' ? 'selected' : ''}>Corriente (cuenta en el saldo de hoy)</option><option value="ahorro" ${c.clase === 'ahorro' ? 'selected' : ''}>Ahorro (no cuenta en el saldo de hoy)</option></select></label>
       <label class="campo">Saldo actual, tal como lo ves hoy en el banco<input id="cSaldo" inputmode="decimal" value="${s != null ? String(s.toFixed(2)).replace('.', ',') : ''}" placeholder="0,00"></label>
       <div class="sub">Desde hoy, Prévium suma y resta lo que importes con fecha posterior.</div>
       <button class="btn" data-acc="guardaCuenta" data-id="${esc(c.id)}">Guardar</button>
@@ -1066,7 +1144,7 @@
         : `<div class="fila" style="flex-wrap:wrap"><span class="cuerpo"><span class="tit">${esc(l.archivo)}</span><span class="sub" style="display:block">${rango(l)} · ${l.repetidos} ya estaban</span></span><span class="imp pos">${l.nuevos} nuevos</span>
             <label class="campo" style="width:100%">Cuenta<select class="impCta" data-i="${lecturas.indexOf(l)}">${opcionesCuenta(l)}</select></label>
             ${!cuenta(l.cuentaId) ? `${!l.generico ? `<label class="campo" style="width:100%">Nombre de esta cuenta<input class="impNomCta" data-id="${esc(l.cuentaId)}" value="${esc(l.cuentaNombre)}"></label>` : ''}
-              <label class="campo" style="width:100%">Tipo de cuenta<select class="impClase" data-id="${esc(l.cuentaId)}"><option value="corriente">Corriente (cuenta en el saldo de hoy)</option><option value="ahorro">Ahorro (aparte, en la hucha)</option></select></label>` : ''}</div>`).join('')}
+              <label class="campo" style="width:100%">Tipo de cuenta<select class="impClase" data-id="${esc(l.cuentaId)}"><option value="corriente">Corriente (cuenta en el saldo de hoy)</option><option value="ahorro">Ahorro (no cuenta en el saldo de hoy)</option></select></label>` : ''}</div>`).join('')}
       </section>
       ${lecturas.map((l, i) => l.generico && l.cabecera ? `<section class="tarjeta" style="background:#1A1E20;display:flex;flex-direction:column;gap:10px">
         <div class="t-cab"><h2 style="font-size:15px">${esc(l.archivo)}</h2></div>
@@ -1120,6 +1198,7 @@
       return null;
     }).filter(Boolean);
     S.avisosBanco = avisos;
+    S.hayBanco = c.sesiones.some(se => !se.caducada && !(se.hasta && Date.parse(se.hasta) < hoyMs));
     if (c.errorCors && !c.proxy) S.avisosBanco.push({ cors: true, txt: 'Tu banco no deja conectar directamente: falta el intermediario (te lo explica Claude).' });
   }
   function htmlAvisosBanco() {
@@ -1394,6 +1473,41 @@
     sugerencias: hSugerencias,
     instalar() { if (S.instalable) { S.instalable.prompt(); S.instalable = null; } },
     noInstalar() { D.config._sinInstalar = true; persiste(); pinta(); },
+    vistoAvisoRec(el) { guardaConfig('avisosRec', (D.config.avisosRec || []).filter(a => a.id !== el.dataset.id)); pinta(); guarda(); },
+    vistoRetraso(el) { guardaConfig('retrasoVisto', (D.config.retrasoVisto || []).concat([el.dataset.k]).slice(-40)); pinta(); guarda(); },
+    noDuplicado(el) { guardaConfig('noDuplicados', (D.config.noDuplicados || []).concat([el.dataset.k])); pinta(); guarda(); },
+    uneRecs(el) {
+      let a = D.recs.find(r => r.id === el.dataset.a), b = D.recs.find(r => r.id === el.dataset.b);
+      if (!a || !b) return;
+      // Se queda el que más movimientos tiene unidos.
+      const n = r => D.movs.filter(m => m.recurrente === r.id).length;
+      if (n(b) > n(a)) [a, b] = [b, a];
+      const copiaB = JSON.parse(JSON.stringify(b)), movidos = D.movs.filter(m => m.recurrente === b.id);
+      movidos.forEach(m => { m.recurrente = a.id; });
+      D.recs = D.recs.filter(r => r !== b);
+      encolaBorrar('Recurrentes', [b.id]); encola('Movimientos', movidos);
+      pinta(); guarda();
+      avisoDeshacer('Dejado solo «' + a.nombre + '»', () => { D.recs.push(copiaB); movidos.forEach(m => { m.recurrente = copiaB.id; }); encola('Recurrentes', [filaRec(copiaB)]); encola('Movimientos', movidos); });
+    },
+    async catRapida(el) {
+      const m = D.movs.find(x => x.id === el.dataset.id); if (!m) return;
+      const [categoria, subcategoria] = [el.dataset.c, el.dataset.s];
+      const patron = P.claveConcepto(m.nombre || m.concepto);
+      const reglaAntes = D.reglas.find(r => r.patron === patron);
+      const cambiados = D.movs.filter(x => x === m || (patron && x.tipo === m.tipo && P.claveConcepto(x.nombre || x.concepto) === patron && (x.categoria !== categoria || x.subcategoria !== subcategoria)));
+      const antes = cambiados.map(x => ({ x, categoria: x.categoria, subcategoria: x.subcategoria }));
+      cambiados.forEach(x => Object.assign(x, { categoria, subcategoria }));
+      if (patron) {
+        const regla = { patron, tipo: m.tipo, categoria, subcategoria };
+        D.reglas = D.reglas.filter(r => r.patron !== patron).concat([regla]); encola('Reglas', [regla]);
+      }
+      encola('Movimientos', cambiados); cierraHoja(); pinta(); guarda();
+      avisoDeshacer(cambiados.length > 1 ? subcategoria + ': ' + cambiados.length + ' movimientos' : 'Guardado en ' + subcategoria, () => {
+        antes.forEach(a => Object.assign(a.x, { categoria: a.categoria, subcategoria: a.subcategoria }));
+        encola('Movimientos', antes.map(a => a.x));
+        if (patron) { D.reglas = D.reglas.filter(r => r.patron !== patron).concat(reglaAntes ? [reglaAntes] : []); if (reglaAntes) encola('Reglas', [reglaAntes]); else encolaBorrar('Reglas', [patron]); }
+      });
+    },
     sinCategoria() { S.busca = { q: '', tipo: '', cat: '', periodo: 'todo', sinCat: true }; navega('buscar'); },
     quitaFiltroExtra() { delete S.busca.ym; delete S.busca.sinCat; pinta(); },
     verMov(el) { const m = D.movs.find(x => x.id === el.dataset.id); if (m) hMovimiento(m); },
@@ -1706,6 +1820,31 @@
     });
   }
 
+  // Si el navegador recarga la página (por ejemplo, al tirar hacia abajo), no se vuelve a pedir el PIN en esta pestaña.
+  addEventListener('pagehide', () => { try { if (!S.bloqueado && S.cfg && S.cfg.pinHash && !sessionStorage.getItem('previum-recarga')) sessionStorage.setItem('previum-recarga', JSON.stringify({ t: Date.now(), vista: S.vista, simple: true })); } catch (e) {} });
+  // Tirar hacia abajo desde arriba: actualiza los datos sin recargar la app.
+  (() => {
+    let y0 = null, tirado = 0;
+    const ind = () => $('#tirar');
+    addEventListener('touchstart', e => { y0 = (!S.bloqueado && window.scrollY <= 0 && $('#hoja').classList.contains('oculto') && e.touches.length === 1) ? e.touches[0].clientY : null; tirado = 0; }, { passive: true });
+    addEventListener('touchmove', e => {
+      if (y0 == null) return;
+      tirado = e.touches[0].clientY - y0;
+      if (tirado < 0 || window.scrollY > 0) { y0 = null; ind().style.transform = 'translate(-50%,-60px)'; return; }
+      const d = Math.min(tirado, 110);
+      ind().textContent = d >= 80 ? 'Suelta para actualizar' : 'Tira para actualizar';
+      ind().style.transform = 'translate(-50%,' + (d / 1.4 - 40) + 'px)';
+    }, { passive: true });
+    addEventListener('touchend', async () => {
+      if (y0 == null) return; y0 = null;
+      if (tirado >= 80) {
+        ind().textContent = 'Actualizando…'; ind().style.transform = 'translate(-50%,14px)';
+        try { await descarga(); if (S.hayBanco) await sincronizaBanco(false); } finally { ind().style.transform = 'translate(-50%,-60px)'; }
+        aviso('Actualizado');
+      } else ind().style.transform = 'translate(-50%,-60px)';
+    });
+  })();
+
   // ---------- Arranque ----------
   (async () => {
     S.cfg = await BD.get('cfg') || null;
@@ -1719,13 +1858,13 @@
     }
     history.replaceState({ v: 'inicio', prof: 0 }, '', u.pathname);
     if (!S.cfg || !S.cfg.pinHash) return vBienvenida();
-    // Recarga por actualización: se vuelve a donde estabas, sin PIN (solo si fue hace menos de un minuto, en esta misma pestaña).
+    // Recarga (por actualización o del navegador): se vuelve a donde estabas, sin PIN (solo si fue hace menos de un minuto, en esta misma pestaña).
     let rec = null;
     try { rec = JSON.parse(sessionStorage.getItem('previum-recarga') || 'null'); sessionStorage.removeItem('previum-recarga'); } catch (e) {}
     if (rec && Date.now() - rec.t < 60000) {
       S.bloqueado = false; S.vista = rec.vista || 'inicio';
       if (S.vista !== 'inicio') history.pushState({ v: S.vista, prof: 1 }, '');
-      pinta(); descarga().then(trasAbrir); aviso('Prévium se ha actualizado a la versión ' + APP_VERSION);
+      pinta(); descarga().then(trasAbrir); if (!rec.simple) aviso('Prévium se ha actualizado a la versión ' + APP_VERSION);
       return;
     }
     vBloqueo();

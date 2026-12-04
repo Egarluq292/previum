@@ -1,5 +1,13 @@
 # Cambios
 
+## 1.5.0 · 4 de diciembre de 2026
+- Textos más claros: «Apartar para recibos grandes» (antes «Hucha de irregulares»), con explicación y lista de esos recibos; «Aproximado» en lugar de «Estimado · por confirmar»; «Te quedará a fin de mes».
+- Inicio: con el banco conectado, el botón «Importar» pasa a ser «Actualizar»; sin banco sigue saliendo «Importar».
+- La previsión aprende sola: cuando llega un recibo, se queda con el importe real (y las pagas extra en su mes); avisa si un recibo sube o baja, si uno no ha llegado y si dos fijos parecen el mismo.
+- Los fijos con cuenta solo se unen a movimientos de esa cuenta (la nómina de un banco ya no se mezcla con la del otro).
+- Categorizar con un toque desde las categorías más usadas, con «Deshacer».
+- Tirar hacia abajo actualiza los datos sin recargar la app y sin pedir el PIN o la huella.
+
 ## 1.4.3 · 4 de diciembre de 2026
 - Recibos e ingresos mensuales: se pueden poner meses con otro importe (pagas extra, recibos de invierno).
 

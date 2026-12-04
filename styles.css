@@ -19,7 +19,12 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--fondo); color: var(--texto); touch-action: manipulation; }
-body { min-height: 100dvh; overscroll-behavior-y: none; }
+html, body { overscroll-behavior-y: none; }
+body { min-height: 100dvh; }
+#tirar { position: fixed; top: 0; left: 50%; transform: translate(-50%, -60px); z-index: 45; background: #E9EEE8; color: #0A0C0A; border-radius: 20px; padding: 8px 14px; font-size: 13px; font-weight: 600; box-shadow: 0 6px 18px rgba(0,0,0,.4); transition: transform .15s; pointer-events: none; }
+.chips-cat { display: flex; flex-wrap: wrap; gap: 8px; }
+.chips-cat .mini { height: auto; min-height: 36px; padding: 6px 12px; text-align: left; }
+details.cuales summary { cursor: pointer; color: var(--verde, #8BD17C); font-size: 13px; margin-top: 8px; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--verde); text-decoration: none; }
