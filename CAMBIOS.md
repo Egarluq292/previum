@@ -1,5 +1,9 @@
 # Cambios
 
+## 1.5.1 · 4 de diciembre de 2026
+- Corregido: el aviso «no ha llegado» salía con la nómina de BBVA aunque sí había llegado (por las dos cuentas de BBVA aún sin unir). Los movimientos se vuelven a unir solos.
+- Texto del aviso más claro.
+
 ## 1.5.0 · 4 de diciembre de 2026
 - Textos más claros: «Apartar para recibos grandes» (antes «Hucha de irregulares»), con explicación y lista de esos recibos; «Aproximado» en lugar de «Estimado · por confirmar»; «Te quedará a fin de mes».
 - Inicio: con el banco conectado, el botón «Importar» pasa a ser «Actualizar»; sin banco sigue saliendo «Importar».

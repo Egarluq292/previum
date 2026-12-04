@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.0';
+  const APP_VERSION = '1.5.1';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -238,12 +238,14 @@
     return P.categoriza(m, D.reglas, tit);
   }
   // Un recibo con cuenta asignada solo se une a movimientos de esa cuenta (evita mezclar la nómina de un banco con la de otro).
-  const encaja = (m, r) => r.activo && (!r.cuenta || !m.cuenta || r.cuenta === m.cuenta) && P.coincideRecurrente(m, r);
+  // Si hay varios que encajan, gana el de la misma cuenta; si ninguno es de esa cuenta, vale cualquiera (cuentas aún sin unir, etc.).
+  const encaja = (m, r) => r.activo && P.coincideRecurrente(m, r);
+  const fijoDe = m => { const c = D.recs.filter(r => encaja(m, r)); return c.find(r => r.cuenta && r.cuenta === m.cuenta) || c[0]; };
   function enlazaRecurrentes(movs) {
     const cambiados = [];
     movs.slice().sort((a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0).forEach(m => {
       if (m.recurrente || m.tipo === 'traspaso') return;
-      const r = D.recs.find(r => encaja(m, r));
+      const r = fijoDe(m);
       if (r) { m.recurrente = r.id; cambiados.push(m); aprende(m, r); }
     });
     return cambiados;
@@ -253,8 +255,10 @@
     const c = [];
     D.movs.forEach(m => {
       const r = m.recurrente && D.recs.find(x => x.id === m.recurrente);
-      if (r && r.cuenta && m.cuenta && r.cuenta !== m.cuenta) { const otro = D.recs.find(x => encaja(m, x)); m.recurrente = otro ? otro.id : ''; c.push(m); }
+      if (r && r.cuenta && m.cuenta && r.cuenta !== m.cuenta) { const otro = fijoDe(m); if (otro && otro.cuenta === m.cuenta) { m.recurrente = otro.id; c.push(m); } }
     });
+    // Los que la versión 1.5.0 dejó sueltos se vuelven a unir.
+    c.push(...enlazaRecurrentes(D.movs.filter(m => !m.recurrente && m.tipo !== 'traspaso')));
     if (c.length) { encola('Movimientos', c); persiste(); guarda(); }
   }
   // Cuando llega un recibo de verdad, la previsión se queda con su importe real (solo con movimientos recientes).
@@ -305,7 +309,7 @@
   function htmlAvisosRecibos() {
     const dup = duplicados().slice(0, 1).map(d => `<div class="banda" style="flex-wrap:wrap"><span>«${esc(d.a.nombre)}» y «${esc(d.b.nombre)}» parecen el mismo y saldrían dos veces en la previsión.</span><span class="fila-btns"><button class="mini on" data-acc="uneRecs" data-a="${esc(d.a.id)}" data-b="${esc(d.b.id)}">Dejar uno</button><button class="mini" data-acc="noDuplicado" data-k="${esc(d.k)}">Son distintos</button></span></div>`);
     const sub = (D.config.avisosRec || []).map(a => `<div class="banda"><span>${esc(a.nombre)}: ${a.ahora > a.antes ? (a.tipo === 'ingreso' ? 'has cobrado' : 'ha subido a') : (a.tipo === 'ingreso' ? 'has cobrado' : 'ha bajado a')} ${euros(a.ahora)} (antes ${euros(a.antes)}). He actualizado la previsión.</span><button class="mini" data-acc="vistoAvisoRec" data-id="${esc(a.id)}">Vale</button></div>`);
-    const ret = retrasados().slice(0, 2).map(o => `<div class="banda"><span>${esc(o.r.nombre)} ${o.r.tipo === 'ingreso' ? 'debía llegar' : 'debía cobrarse'} el ${fechaCorta(o.fecha)} y aún no aparece en el banco.</span><span class="fila-btns"><button class="mini" data-acc="verRec" data-id="${esc(o.r.id)}" data-ym="${o.ym}">Ver</button><button class="mini" data-acc="vistoRetraso" data-k="${esc(o.clave)}">Vale</button></span></div>`);
+    const ret = retrasados().slice(0, 2).map(o => `<div class="banda"><span>${o.r.tipo === 'ingreso' ? 'No encuentro el cobro de ' : 'No encuentro el cargo de '}«${esc(o.r.nombre)}» de ${esc(nombreMes(o.ym))} (lo esperaba hacia el ${fechaCorta(o.fecha)}). Si ya ha llegado, toca Ver.</span><span class="fila-btns"><button class="mini" data-acc="verRec" data-id="${esc(o.r.id)}" data-ym="${o.ym}">Ver</button><button class="mini" data-acc="vistoRetraso" data-k="${esc(o.clave)}">Vale</button></span></div>`);
     return dup.concat(sub, ret).join('');
   }
   function sugerencias() {
