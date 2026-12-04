@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.4.2';
+  const APP_VERSION = '1.4.3';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -837,8 +837,11 @@
   function pintaMesesRec() {
     const r = S.edRec;
     if (r.frecuencia === 'mensual') {
-      const ex = Object.keys(r.importesMes || {});
-      return ex.length ? `<div class="sub">Meses con otro importe (pagas extra, por ejemplo): ${ex.map(m => MES3[m - 1] + ' ' + euros(r.importesMes[m])).join(', ')}</div>` : '';
+      // Meses con otro importe: pagas extra, recibos de invierno…
+      const ex = Object.keys(r.importesMes || {}).map(Number).sort((a, b) => a - b);
+      return `<div class="sub" style="margin-bottom:8px">Meses con otro importe (por ejemplo, la paga extra de junio y diciembre). Toca el mes y escribe cuánto es en total ese mes.</div>
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">${MES3.map((t, i) => `<button type="button" class="mini ${ex.includes(i + 1) ? 'on' : ''}" data-acc="recMesExtra" data-m="${i + 1}">${t}</button>`).join('')}</div>
+        ${ex.length ? `<div class="dos" style="margin-top:10px">${ex.map(m => `<label class="campo">${MESES[m - 1]}<input class="rImpMes" data-m="${m}" inputmode="decimal" value="${r.importesMes[m] != null && r.importesMes[m] !== '' ? String(num(r.importesMes[m]).toFixed(2)).replace('.', ',') : ''}" placeholder="Importe de ese mes"></label>`).join('')}</div>` : ''}`;
     }
     return `<div class="sub" style="margin-bottom:8px">Toca los meses en que se paga y escribe su importe</div>
       <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">${MES3.map((t, i) => `<button type="button" class="mini ${r.meses.includes(i + 1) ? 'on' : ''}" data-acc="recMes" data-m="${i + 1}">${t}</button>`).join('')}</div>
@@ -1238,7 +1241,7 @@
     r.dia = Math.min(31, Math.max(1, parseInt($('#rDia').value) || 1));
     r.importe = num($('#rImp').value); r.estimado = $('#rEst').checked;
     r.avisoDias = parseInt($('#rAviso').value) || 0; r.vehiculo = $('#rVeh').value; r.patron = $('#rPat').value.trim(); r.activo = $('#rAct').checked;
-    document.querySelectorAll('.rImpMes').forEach(i => { if (i.value.trim()) r.importesMes[i.dataset.m] = num(i.value); else delete r.importesMes[i.dataset.m]; });
+    document.querySelectorAll('.rImpMes').forEach(i => { r.importesMes[i.dataset.m] = i.value.trim() ? num(i.value) : ''; });
     return r;
   }
   const filaRec = r => Object.assign({}, r, { meses: JSON.stringify(r.meses || []), importesMes: JSON.stringify(r.importesMes || {}), ajustes: JSON.stringify(r.ajustes || {}), estimado: String(!!r.estimado), activo: String(!!r.activo) });
@@ -1436,9 +1439,15 @@
       if (c === 'tipo') { S.edRec.tipo = v; $('#mTipo').value = v; $('#mCat').innerHTML = opcionesCat(v); $('#mSub').innerHTML = opcionesSub(v, $('#mCat').value); }
       if (c === 'frecuencia') { recogeRec(); S.edRec.frecuencia = v; $('#rMeses').innerHTML = pintaMesesRec(); }
     },
+    recMesExtra(el) {
+      recogeRec(); const m = +el.dataset.m, r = S.edRec;
+      if (r.importesMes[m] != null) delete r.importesMes[m]; else r.importesMes[m] = '';
+      $('#rMeses').innerHTML = pintaMesesRec();
+    },
     recMes(el) { recogeRec(); const m = +el.dataset.m, r = S.edRec; r.meses = r.meses.includes(m) ? r.meses.filter(x => x !== m) : r.meses.concat([m]); $('#rMeses').innerHTML = pintaMesesRec(); },
     async guardaRec() {
       const r = recogeRec();
+      Object.keys(r.importesMes).forEach(k => { if (r.importesMes[k] === '' || r.importesMes[k] == null) delete r.importesMes[k]; });
       if (!r.nombre) return aviso('Ponle un nombre');
       if (r.frecuencia === 'meses' && !r.meses.length) return aviso('Elige al menos un mes');
       if (!r.id) { r.id = 'r-' + uid(); D.recs.push(r); } else D.recs[D.recs.findIndex(x => x.id === r.id)] = r;

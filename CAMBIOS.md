@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.4.3 · 4 de diciembre de 2026
+- Recibos e ingresos mensuales: se pueden poner meses con otro importe (pagas extra, recibos de invierno).
+
 ## 1.4.2 · 4 de diciembre de 2026
 - Borrar pide un segundo toque de confirmación y, después, deja «Deshacer» durante 8 segundos (recibos, apuntes, mantenimientos, reglas, categorías y sugerencias descartadas). Desconectar un banco y unir cuentas también piden confirmación.
 
