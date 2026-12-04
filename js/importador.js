@@ -479,7 +479,7 @@
     const variacion = imps.length > 1 ? (Math.max(...imps) - Math.min(...imps)) / (med || 1) : 0;
     const nomina = ingreso && ult.subcategoria === 'Nómina';
     return {
-      nombre: nomina ? 'Nómina (' + (String(ult.cuenta).startsWith('bbva') ? 'BBVA' : 'ING') + ')' : (ult.nombre || nombreVisible(ult.concepto, ult.detalle)),
+      nombre: nomina ? 'Nómina' : (ult.nombre || nombreVisible(ult.concepto, ult.detalle)),
       patron: claveConcepto(ult.nombre || ult.concepto),
       tipo: ingreso ? 'ingreso' : 'gasto',
       categoria: ult.categoria, subcategoria: ult.subcategoria,

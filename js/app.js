@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.4.0';
+  const APP_VERSION = '1.4.1';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -248,6 +248,7 @@
   function sugerencias() {
     const descartados = new Set(D.config.descartados || []);
     return P.detectaRecurrentes(D.movs.filter(m => m.estado !== 'provisional'))
+      .map(p => { if (p.nombre === 'Nómina') { const c = cuenta(p.cuenta); p.nombre = 'Nómina' + (c ? ' (' + c.nombre + ')' : ''); } return p; })
       .filter(p => !descartados.has(p.patron) && !D.recs.some(r => r.patron === p.patron || P.coincideRecurrente({ nombre: p.nombre, concepto: p.nombre, importe: p.tipo === 'ingreso' ? 1 : -1 }, r)));
   }
 

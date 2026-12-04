@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.4.1 · 4 de diciembre de 2026
+- Las nóminas detectadas llevan el nombre real de su cuenta (antes, una nómina de BBVA conectada por el banco podía salir como «ING»).
+
 ## 1.4.0 · 4 de diciembre de 2026
 - Unir cuentas: si dos cuentas son la misma (la del Excel y la del banco), se unen desde Ajustes › Cuentas y se quitan los movimientos repetidos.
 - Al conectar un banco con varias cuentas, ya no se crea una cuenta nueva por defecto si hay dudas: hay que elegir.
