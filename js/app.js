@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.9';
+  const APP_VERSION = '1.5.10';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -1501,7 +1501,9 @@
         const cu = se.cuentas[+s.dataset.i];
         const antes = cu.cuenta;
         if (s.value === '__ctaNueva' || s.value === '__ctaAhorro') {
-          const id = 'eb-' + P.normaliza(se.banco).split(' ')[0] + (cu.iban4 ? '-' + cu.iban4 : '-' + uid().slice(-4));
+          let id = 'eb-' + P.normaliza(se.banco).split(' ')[0] + (cu.iban4 ? '-' + cu.iban4 : '-' + uid().slice(-4));
+          // Si ya existe una cuenta con ese identificador (por ejemplo, la que se quedó al unir), la nueva lleva otro.
+          if (cuenta(id)) id += '-' + uid().slice(-4);
           if (!cuenta(id)) D.cuentas.push({ id, nombre: se.banco + (cu.iban4 ? ' ···' + cu.iban4 : '') + (s.value === '__ctaAhorro' ? ' (ahorro)' : ''), clase: s.value === '__ctaAhorro' ? 'ahorro' : 'corriente', saldoBase: null, fechaBase: '', orden: D.cuentas.length });
           cu.cuenta = id;
         } else cu.cuenta = s.value;
