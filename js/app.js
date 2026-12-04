@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.3.3';
+  const APP_VERSION = '1.4.0';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -892,7 +892,43 @@
       <label class="campo">Tipo<select id="cClase"><option value="corriente" ${c.clase !== 'ahorro' ? 'selected' : ''}>Corriente (cuenta en el saldo de hoy)</option><option value="ahorro" ${c.clase === 'ahorro' ? 'selected' : ''}>Ahorro (aparte, en la hucha)</option></select></label>
       <label class="campo">Saldo actual, tal como lo ves hoy en el banco<input id="cSaldo" inputmode="decimal" value="${s != null ? String(s.toFixed(2)).replace('.', ',') : ''}" placeholder="0,00"></label>
       <div class="sub">Desde hoy, Prévium suma y resta lo que importes con fecha posterior.</div>
-      <button class="btn" data-acc="guardaCuenta" data-id="${esc(c.id)}">Guardar</button>`);
+      <button class="btn" data-acc="guardaCuenta" data-id="${esc(c.id)}">Guardar</button>
+      ${!nueva && D.cuentas.length > 1 ? `<section class="tarjeta" style="background:#1A1E20;display:flex;flex-direction:column;gap:10px">
+        <h2 style="font-size:15px">¿Es la misma cuenta que otra?</h2>
+        <div class="sub">Si esta cuenta y otra son en realidad la misma (por ejemplo, una que importabas por Excel y la que llega del banco), únelas: los movimientos repetidos se quitan y queda una sola.</div>
+        <label class="campo">Unir «${esc(c.nombre)}» con<select id="cUnir"><option value="">— Elige la cuenta que se queda —</option>${D.cuentas.filter(x => x.id !== c.id).map(x => `<option value="${esc(x.id)}">${esc(x.nombre)}</option>`).join('')}</select></label>
+        <button class="btn sec" data-acc="unirCuentas" data-id="${esc(c.id)}">Unir</button>
+      </section>` : ''}`);
+  }
+
+  // Une dos cuentas que son la misma: los movimientos de «origen» pasan a «destino», sin repetir los que ya estaban.
+  async function uneCuentas(origenId, destinoId) {
+    const origen = cuenta(origenId), destino = cuenta(destinoId);
+    if (!origen || !destino) return { repetidos: 0, movidos: 0 };
+    const usados = new Set(), borrar = [], mover = [];
+    D.movs.filter(m => m.cuenta === origenId).sort((a, b) => a.fecha < b.fecha ? -1 : 1).forEach(m => {
+      const igual = D.movs.find(x => x.cuenta === destinoId && !usados.has(x.id) && Math.abs(x.importe - m.importe) < 0.005 && Math.abs(difDias(x.fecha, m.fecha)) <= 2);
+      if (igual) {
+        usados.add(igual.id); borrar.push(m.id);
+        if (m.nota && !igual.nota) { igual.nota = m.nota; mover.push(igual); }
+      } else { m.cuenta = destinoId; mover.push(m); }
+    });
+    D.movs = D.movs.filter(m => !borrar.includes(m.id));
+    // El saldo más reciente es el bueno (normalmente el que llega del banco).
+    if (origen.saldoBase != null && (!destino.fechaBase || origen.fechaBase >= destino.fechaBase)) Object.assign(destino, { saldoBase: origen.saldoBase, fechaBase: origen.fechaBase });
+    D.recs.forEach(r => { if (r.cuenta === origenId) { r.cuenta = destinoId; encola('Recurrentes', [filaRec(r)]); } });
+    D.cuentas = D.cuentas.filter(c => c.id !== origenId);
+    const bc = await PB.config();
+    bc.sesiones.forEach(se => se.cuentas.forEach(cu => { if (cu.cuenta === origenId) cu.cuenta = destinoId; }));
+    await PB.guardaConfig(bc);
+    const fm = Object.assign({}, D.config.formatos || {}); let cambia = false;
+    Object.keys(fm).forEach(k => { if (fm[k].cuenta === origenId) { fm[k].cuenta = destinoId; cambia = true; } });
+    if (cambia) guardaConfig('formatos', fm);
+    encolaBorrar('Movimientos', borrar);
+    encola('Movimientos', mover);
+    encolaBorrar('Cuentas', [origenId]);
+    encola('Cuentas', [destino]);
+    return { repetidos: borrar.length, movidos: mover.length };
   }
 
   // ---------- Importación ----------
@@ -1086,16 +1122,18 @@
       const porNum = lista.find(c => cu.iban4 && c.id.endsWith(cu.iban4));
       if (porNum) return porNum.id;
       const mismoBanco = lista.filter(c => P.normaliza(c.nombre).includes(P.normaliza(se.banco).split(' ')[0]) || c.id.startsWith(P.normaliza(se.banco).split(' ')[0]));
-      return mismoBanco.length === 1 && se.cuentas.length === 1 ? mismoBanco[0].id : '__nueva';
+      if (mismoBanco.length === 1 && se.cuentas.length === 1) return mismoBanco[0].id;
+      return mismoBanco.length ? '' : '__ctaNueva'; // con dudas, que elija la persona
     };
     abreHoja(`<h2>${nuevo ? 'Conectado con ' + esc(se.banco) : 'Cuentas de ' + esc(se.banco)}</h2>
       <div class="sub">Elige a qué cuenta de Prévium va cada una. Si ya importabas su extracto, elige esa misma: Prévium seguirá desde el último movimiento sin duplicar.</div>
       ${se.cuentas.map((cu, i) => `<section class="tarjeta" style="background:#1A1E20;display:flex;flex-direction:column;gap:10px">
         <div class="tit" style="font-size:15px">${esc(cu.nombre || 'Cuenta')}${cu.iban4 ? ' ···' + esc(cu.iban4) : ''}</div>
         <label class="campo">En Prévium<select class="asCta" data-i="${i}">
+          <option value="" ${sugerida(cu) === '' ? 'selected' : ''} disabled>— Elige —</option>
           ${lista.map(c => `<option value="${esc(c.id)}" ${sugerida(cu) === c.id ? 'selected' : ''}>${esc(c.nombre)}${c.clase === 'ahorro' ? ' (ahorro)' : ''}</option>`).join('')}
-          <option value="__nueva" ${sugerida(cu) === '__nueva' ? 'selected' : ''}>Nueva cuenta corriente</option>
-          <option value="__ahorro">Nueva cuenta de ahorro</option>
+          <option value="__ctaNueva" ${sugerida(cu) === '__ctaNueva' ? 'selected' : ''}>Nueva cuenta corriente</option>
+          <option value="__ctaAhorro">Nueva cuenta de ahorro</option>
           <option value="__no" ${cu.cuenta === '__no' ? 'selected' : ''}>No traer esta cuenta</option></select></label>
       </section>`).join('')}
       <button class="btn" data-acc="guardaAsignacion" data-id="${esc(se.id)}">Guardar y traer movimientos</button>`);
@@ -1255,11 +1293,12 @@
     async cuentasBanco(el) { const c = await PB.config(); const se = c.sesiones.find(x => x.id === el.dataset.id); if (se) hAsignaCuentas(se, false); },
     async guardaAsignacion(el) {
       const c = await PB.config(); const se = c.sesiones.find(x => x.id === el.dataset.id); if (!se) return;
+      if ([...document.querySelectorAll('.asCta')].some(s => !s.value)) return aviso('Elige a qué cuenta va cada una');
       document.querySelectorAll('.asCta').forEach(s => {
         const cu = se.cuentas[+s.dataset.i];
-        if (s.value === '__nueva' || s.value === '__ahorro') {
+        if (s.value === '__ctaNueva' || s.value === '__ctaAhorro') {
           const id = 'eb-' + P.normaliza(se.banco).split(' ')[0] + (cu.iban4 ? '-' + cu.iban4 : '-' + uid().slice(-4));
-          if (!cuenta(id)) D.cuentas.push({ id, nombre: se.banco + (cu.iban4 ? ' ···' + cu.iban4 : '') + (s.value === '__ahorro' ? ' (ahorro)' : ''), clase: s.value === '__ahorro' ? 'ahorro' : 'corriente', saldoBase: null, fechaBase: '', orden: D.cuentas.length });
+          if (!cuenta(id)) D.cuentas.push({ id, nombre: se.banco + (cu.iban4 ? ' ···' + cu.iban4 : '') + (s.value === '__ctaAhorro' ? ' (ahorro)' : ''), clase: s.value === '__ctaAhorro' ? 'ahorro' : 'corriente', saldoBase: null, fechaBase: '', orden: D.cuentas.length });
           cu.cuenta = id;
         } else cu.cuenta = s.value;
       });
@@ -1438,6 +1477,15 @@
     },
     async borraMant(el) { D.mant = D.mant.filter(m => m.id !== el.dataset.id); encolaBorrar('Mantenimiento', [el.dataset.id]); cierraHoja(); pinta(); guarda(); },
     verCuenta(el) { hCuenta(cuenta(el.dataset.id)); },
+    async unirCuentas(el) {
+      const destino = $('#cUnir').value;
+      if (!destino) return aviso('Elige con qué cuenta se une');
+      el.disabled = true; el.textContent = 'Uniendo…';
+      const r = await uneCuentas(el.dataset.id, destino);
+      cierraHoja(); pinta();
+      aviso('Cuentas unidas: ' + r.repetidos + ' repetidos quitados');
+      guarda();
+    },
     nuevaCuenta() { hCuenta(null); },
     async guardaCuenta(el) {
       let c = cuenta(el.dataset.id);
@@ -1520,7 +1568,7 @@
   });
   document.addEventListener('focusin', e => { if (e.target.tagName === 'SELECT' && e.target.value !== '__nueva') e.target.dataset.previo = e.target.value; });
   document.addEventListener('change', e => {
-    if (e.target.tagName === 'SELECT' && e.target.value === '__nueva') {
+    if (e.target.tagName === 'SELECT' && e.target.value === '__nueva' && (e.target.id === 'mCat' || e.target.id === 'mSub' || e.target.classList.contains('sCat') || e.target.classList.contains('sSub'))) {
       const t = e.target;
       const tipo = t.classList.contains('sCat') || t.classList.contains('sSub') ? 'gasto' : ($('#mTipo') ? $('#mTipo').value : 'gasto');
       if (t.id === 'mSub' || t.classList.contains('sSub')) { S.nuevo = { sel: t, que: 'sub', tipo }; pideNombre(t, 'sub'); }
