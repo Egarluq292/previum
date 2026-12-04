@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.6';
+  const APP_VERSION = '1.5.7';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -159,15 +159,32 @@
       if (!PG.tieneToken()) { S.sinSesion = true; return pinta(); }
       if (!PG.G.hoja) await PG.preparaHoja(S.cfg.hoja);
       if (cola.length) await vaciaCola();
-      const marca = S.cambios;
       const nuevo = desdeHoja(await PG.todo());
-      // Si has cambiado algo mientras se descargaba, no se pisa: se sube primero y se descarga en la próxima.
-      if (S.cambios !== marca || cola.length) { S.sinConexion = false; guarda(); return pinta(); }
+      // Lo que hayas cambiado mientras se descargaba (y aún no ha subido) se aplica encima: no se pierde.
+      aplicaCola(nuevo);
       D = nuevo; await persiste(); S.sinConexion = false; S.sinSesion = false;
+      if (cola.length) guarda();
       reparaEnlaces();
       aplicaReglas();
     } catch (e) { if (e.sinSesion) S.sinSesion = true; else S.sinConexion = true; }
     pinta();
+  }
+
+  // Aplica a unos datos recién descargados los cambios que siguen en la cola.
+  function aplicaCola(d) {
+    const CLAVE = { Movimientos: 'movs', Recurrentes: 'recs', Mantenimiento: 'mant', Reglas: 'reglas', Cuentas: 'cuentas' };
+    cola.forEach(op => {
+      if (op.hoja === 'Config') {
+        if (op.accion === 'guardar') Object.assign(d.config, desdeHoja({ Config: op.filas }).config);
+        else op.ids.forEach(k => delete d.config[k]);
+        return;
+      }
+      const k = CLAVE[op.hoja], id = CLAVE_HOJA[op.hoja]; if (!k) return;
+      if (op.accion === 'borrar') { const q = new Set(op.ids.map(String)); d[k] = d[k].filter(x => !q.has(String(x[id]))); return; }
+      const filas = op.hoja === 'Reglas' ? op.filas : desdeHoja({ [op.hoja]: op.filas })[k];
+      const pos = new Map(d[k].map((x, i) => [String(x[id]), i]));
+      filas.forEach(f => { const c = String(f[id]); if (pos.has(c)) d[k][pos.get(c)] = f; else { pos.set(c, d[k].length); d[k].push(f); } });
+    });
   }
 
   // ---------- Modelo ----------
@@ -869,6 +886,7 @@
     let v = null;
     try { v = JSON.parse(sessionStorage.getItem('previum-banco-vuelta') || 'null'); sessionStorage.removeItem('previum-banco-vuelta'); } catch (e) {}
     if (v) return procesaVueltaBanco(v);
+    aplicaReglas(); pinta();
     const c = await PB.config();
     if (c.sesiones.length && (!c.ultima || Date.now() - c.ultima > 6 * 3600000)) sincronizaBanco(false);
   }

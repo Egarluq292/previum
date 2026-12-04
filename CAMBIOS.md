@@ -1,5 +1,9 @@
 # Cambios
 
+## 1.5.7 · 4 de diciembre de 2026
+- Al descargar de Google, los cambios aún no subidos se aplican encima en vez de perderse o de bloquear la descarga.
+- Las reglas de «Aplicar a todos» se aplican siempre al abrir.
+
 ## 1.5.6 · 4 de diciembre de 2026
 - Botón del ojo en el inicio: oculta el saldo, lo que te quedará, el ahorro y lo que falta en recibos. Se recuerda en ese móvil.
 
