@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.5.4 · 4 de diciembre de 2026
+- Inicio: el ahorro se ve a simple vista; al tocarlo, todas tus cuentas con su saldo y el total.
+
 ## 1.5.3 · 4 de diciembre de 2026
 - Previsión reordenada: «Recibos por mes» arriba; al tocar un mes se ve qué llega y por qué está cargado.
 - «Lo que viene»: los botones 30 días, 3 meses y 12 meses están junto a la lista que cambian y muestran el total.

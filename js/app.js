@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.3';
+  const APP_VERSION = '1.5.4';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -482,6 +482,7 @@
         <div class="lbl">Saldo hoy · ${fechaD(h).getDate()} de ${MESES[fechaD(h).getMonth()]}</div>
         <div class="cifra">${D.cuentas.length ? euros(p.saldo) : '—'}</div>
         <button class="chip-previsto" data-acc="desglose"><span>Te quedará a fin de mes</span><span>${D.cuentas.length ? euros(p.total) : '—'}</span></button>
+        ${(() => { const ah = D.cuentas.filter(c => c.clase === 'ahorro'); if (!ah.length) return ''; const v = ah.map(saldoCuenta).filter(x => x != null); return `<button class="chip-previsto chip-ahorro" data-acc="verCuentas"><span>En ahorro</span><span>${v.length ? euros(v.reduce((a, b) => a + b, 0)) : '—'}</span></button>`; })()}
         <div class="nota">${p.recibos > 0 ? 'Aún faltan ' + euros(p.recibos) + ' en recibos este mes · Toca la cifra para ver el cálculo' : D.recs.length ? 'No quedan recibos este mes' : (S.hayBanco ? 'Toca Actualizar para traer tus movimientos' : 'Importa tus extractos para empezar')}</div>
       </div>
       <div class="acciones">
@@ -527,6 +528,18 @@
       <div class="sub" style="margin-top:10px">Son ${hu.irr.length === 1 ? '1 recibo' : esc(hu.irr.length) + ' recibos'} que no llegan todos los meses: ${euros(hu.anual)} al año en total${hu.ahorro != null ? '. Tienes ' + euros(hu.ahorro) + ' en ahorro' : ''}.</div>
       <details class="cuales" ${enHoja ? 'open' : ''}><summary>Ver cuáles</summary>${hu.irr.slice().sort((a, b) => imp(b) - imp(a)).map(r => `<button class="fila" data-acc="verRec" data-id="${esc(r.id)}"><span class="cuerpo"><span class="tit">${esc(r.nombre)}</span><span class="sub" style="display:block">${r.meses.slice().sort((a, b) => a - b).map(m => MES3[m - 1]).join(', ')}</span></span><span class="imp">${euros(imp(r))}/año</span></button>`).join('')}</details>`
       : '<div class="vacio">Cuando aceptes recibos anuales o de algunos meses (seguros, IBI, gasóleo…), aquí verás cuánto apartar cada mes.</div>'}`;
+  }
+  // Todas tus cuentas de un vistazo (las de ahorro aparte).
+  function hCuentasResumen() {
+    const fila = c => { const v = saldoCuenta(c); return `<button class="fila" data-acc="verCuenta" data-id="${esc(c.id)}"><span class="cuerpo"><span class="tit">${esc(c.nombre)}</span>${c.fechaBase ? `<span class="sub" style="display:block">Saldo del ${fechaCorta(c.fechaBase)}</span>` : ''}</span><span class="imp">${v != null ? euros(v) : '—'}</span></button>`; };
+    const suma = cs => cs.map(saldoCuenta).filter(v => v != null).reduce((a, b) => a + b, 0);
+    const co = corrientes().sort((a, b) => a.orden - b.orden), ah = D.cuentas.filter(c => c.clase === 'ahorro').sort((a, b) => a.orden - b.orden);
+    abreHoja(`<h2>Tus cuentas</h2>
+      <section class="tarjeta lista" style="background:#1A1E20"><div class="t-cab"><h2 style="font-size:15px">Del día a día</h2><span class="sub">${euros(suma(co))}</span></div>${co.map(fila).join('') || '<div class="vacio">Ninguna</div>'}</section>
+      <section class="tarjeta lista" style="background:#1A1E20"><div class="t-cab"><h2 style="font-size:15px">Ahorro</h2><span class="sub">${euros(suma(ah))}</span></div>${ah.map(fila).join('') || '<div class="vacio">Ninguna</div>'}</section>
+      <div class="fila" style="border:0"><span class="cuerpo"><span class="tit"><b>Todo junto</b></span></span><span class="imp"><b>${euros(suma(D.cuentas))}</b></span></div>
+      <div class="sub">Las de ahorro no cuentan en el saldo de hoy. Si una no se conecta con el banco, toca en ella y pon el saldo cuando cambie.</div>
+      <button class="btn sec" data-acc="cerrarHoja">Cerrar</button>`);
   }
   function hApartar() {
     abreHoja(`<h2>Apartar para recibos grandes</h2>${htmlApartar(true)}<button class="btn sec" data-acc="cerrarHoja">Cerrar</button>`);
@@ -1577,6 +1590,7 @@
     },
     rango(el) { S.rango = +el.dataset.v; pinta(); const l = $('#loQueViene'); if (l) l.scrollIntoView({ block: 'start', behavior: 'smooth' }); },
     apartar() { hApartar(); },
+    verCuentas() { hCuentasResumen(); },
     verMesRec(el) { hMesRecibos(el.dataset.ym); },
     verRec(el) { const r = D.recs.find(x => x.id === el.dataset.id); if (r) hRecurrente(r, el.dataset.ym); },
     nuevoRec() { hRecurrente(null); },
