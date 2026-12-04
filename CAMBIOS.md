@@ -1,5 +1,10 @@
 # Cambios
 
+## 1.5.3 · 4 de diciembre de 2026
+- Previsión reordenada: «Recibos por mes» arriba; al tocar un mes se ve qué llega y por qué está cargado.
+- «Lo que viene»: los botones 30 días, 3 meses y 12 meses están junto a la lista que cambian y muestran el total.
+- «Apartar» (inicio) abre su explicación directamente y deja claro que la transferencia se hace en el banco.
+
 ## 1.5.2 · 4 de diciembre de 2026
 - El aviso con «Deshacer» ocupa el ancho de la pantalla y acorta los nombres largos del banco.
 

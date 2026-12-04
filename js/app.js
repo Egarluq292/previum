@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.2';
+  const APP_VERSION = '1.5.3';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -386,7 +386,7 @@
       <span class="imp ${m.importe > 0 ? 'pos' : ''}">${euros(m.importe, m.importe > 0)}</span></button>`;
   const filaOcu = o => `<button class="fila" data-acc="verRec" data-id="${esc(o.r.id)}" data-ym="${o.ym}">
       <span class="fecha-b"><b>${+o.fecha.slice(8)}</b><small>${MES3[+o.fecha.slice(5, 7) - 1]}</small></span>
-      <span class="cuerpo"><span class="tit">${esc(o.r.nombre)}</span><span class="sub ${o.estado === 'retrasado' || o.estimado ? 'aviso' : o.pago ? 'ok' : ''}" style="display:block">${o.pago ? 'Pagado · ' + fechaCorta(o.pago.fecha) : o.estado === 'retrasado' ? 'Aún no ha pasado por el banco' : o.estimado ? 'Aproximado: se ajusta cuando llegue' : esc(o.r.categoria + ' › ' + o.r.subcategoria)}</span></span>
+      <span class="cuerpo"><span class="tit">${esc(o.r.nombre)}</span><span class="sub ${o.estado === 'retrasado' || o.estimado ? 'aviso' : o.pago ? 'ok' : ''}" style="display:block">${o.pago ? 'Pagado · ' + fechaCorta(o.pago.fecha) : o.estado === 'retrasado' ? 'Aún no ha pasado por el banco' : o.estimado ? 'Importe aproximado' : esc(o.r.categoria + ' › ' + o.r.subcategoria)}</span></span>
       <span class="imp ${o.r.tipo === 'ingreso' ? 'pos' : ''}">${o.estimado ? '≈ ' : ''}${o.r.tipo === 'ingreso' ? '+' : ''}${euros(o.pago ? Math.abs(o.pago.importe) : o.importe)}</span></button>`;
 
   // Categorías: las de serie más las que crea cada usuario (se guardan en su hoja, en Config › categoriasExtra).
@@ -488,7 +488,7 @@
         <button class="accion" data-acc="nuevo" data-tipo="gasto"><i>${ICO.menos}</i>Gasto</button>
         <button class="accion" data-acc="nuevo" data-tipo="ingreso"><i>${ICO.mas}</i>Ingreso</button>
         ${S.hayBanco ? `<button class="accion" data-acc="sincBanco"><i>${ICO.actualizar}</i>Actualizar</button>` : `<button class="accion" data-acc="importar"><i>${ICO.importar}</i>Importar</button>`}
-        <button class="accion" data-acc="ir" data-v="prevision"><i>${ICO.hucha}</i>Apartar</button>
+        <button class="accion" data-acc="apartar"><i>${ICO.hucha}</i>Apartar</button>
       </div>
     </div>
     <div class="pagina">
@@ -511,13 +511,45 @@
     </div>`;
   }
 
+  // Cuánto apartar cada mes para los recibos que no son mensuales.
+  function htmlApartar(enHoja) {
+    const hu = hucha(), ym0 = ymDe(hoy());
+    const apartado = Math.max(0, -hu.neto), rescatado = Math.max(0, hu.neto);
+    const pct = hu.mensual ? Math.min(100, Math.round(apartado / hu.mensual * 100)) : 0;
+    const hayAhorro = D.cuentas.some(c => c.clase === 'ahorro');
+    const imp = r => r.meses.reduce((t, m) => t + (r.importesMes && r.importesMes[m] != null ? num(r.importesMes[m]) : r.importe), 0);
+    return `${enHoja ? '' : `<div class="t-cab"><h2>Apartar para recibos grandes</h2><span class="sub">${esc(nombreMes(ym0))}</span></div>`}
+      ${hu.irr.length ? `<div style="display:flex;align-items:baseline;gap:8px;margin-top:8px"><span style="font-size:30px;font-weight:700">${eurosCorto(hu.mensual)}</span><span class="sub" style="font-size:13px;color:#C9D6C5">al mes</span></div>
+      <div class="sub" style="margin-top:4px">Seguros, IBI, gasóleo… no llegan todos los meses. Si cada mes pasas esta cantidad a tu cuenta de ahorro, cuando lleguen ya tendrás el dinero y no te descuadrarán el mes.</div>
+      <div class="sub" style="margin-top:6px">${hayAhorro ? 'Es un consejo: la transferencia la haces tú desde tu banco. Prévium la ve sola y la barra se llena.' : 'Es un consejo: la transferencia la haces tú desde tu banco. Añade tu cuenta de ahorro en Ajustes › Cuentas para que Prévium vea lo que apartas.'}</div>
+      ${hayAhorro ? `<div class="progreso"><i style="width:${pct}%"></i></div>
+      <div class="sub" style="display:flex;justify-content:space-between;margin-top:6px"><span>Pasado al ahorro este mes: ${euros(apartado)}</span><span>${rescatado ? '<span class="aviso">Sacado del ahorro: ' + euros(rescatado) + '</span>' : apartado >= hu.mensual ? '<span class="ok">Hecho</span>' : 'Faltan ' + euros(hu.mensual - apartado)}</span></div>` : ''}
+      <div class="sub" style="margin-top:10px">Son ${hu.irr.length === 1 ? '1 recibo' : esc(hu.irr.length) + ' recibos'} que no llegan todos los meses: ${euros(hu.anual)} al año en total${hu.ahorro != null ? '. Tienes ' + euros(hu.ahorro) + ' en ahorro' : ''}.</div>
+      <details class="cuales" ${enHoja ? 'open' : ''}><summary>Ver cuáles</summary>${hu.irr.slice().sort((a, b) => imp(b) - imp(a)).map(r => `<button class="fila" data-acc="verRec" data-id="${esc(r.id)}"><span class="cuerpo"><span class="tit">${esc(r.nombre)}</span><span class="sub" style="display:block">${r.meses.slice().sort((a, b) => a - b).map(m => MES3[m - 1]).join(', ')}</span></span><span class="imp">${euros(imp(r))}/año</span></button>`).join('')}</details>`
+      : '<div class="vacio">Cuando aceptes recibos anuales o de algunos meses (seguros, IBI, gasóleo…), aquí verás cuánto apartar cada mes.</div>'}`;
+  }
+  function hApartar() {
+    abreHoja(`<h2>Apartar para recibos grandes</h2>${htmlApartar(true)}<button class="btn sec" data-acc="cerrarHoja">Cerrar</button>`);
+  }
+  // Qué llega un mes concreto (al tocar una barra).
+  function hMesRecibos(ym) {
+    const os = ocurrencias(ym + '-01', ym + '-31');
+    const g = os.filter(o => o.r.tipo === 'gasto'), i = os.filter(o => o.r.tipo === 'ingreso');
+    const tg = g.reduce((s, o) => s + o.importe, 0), ti = i.reduce((s, o) => s + o.importe, 0);
+    const media = (() => { const ms = [...Array(12)].map((_, k) => ymSuma(ymDe(hoy()), k)); const t = ocurrencias(ms[0] + '-01', ms[11] + '-31').filter(o => o.r.tipo === 'gasto').reduce((s, o) => s + o.importe, 0); return t / 12; })();
+    const extra = g.filter(o => o.r.frecuencia !== 'mensual');
+    abreHoja(`<h2>${esc(nombreMes(ym))} ${ym.slice(0, 4)}</h2>
+      <div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:28px;font-weight:700">${euros(tg)}</span><span class="sub">en recibos</span></div>
+      <div class="sub">${tg > media * 1.2 ? '<span class="aviso">Mes cargado:</span> ' + euros(tg - media) + ' más que un mes normal (' + euros(media) + ')' + (extra.length ? ', sobre todo por ' + extra.sort((a, b) => b.importe - a.importe).slice(0, 3).map(o => esc(o.r.nombre)).join(', ') : '') + '.' : 'Un mes normal ronda los ' + euros(media) + '.'}</div>
+      <section class="tarjeta lista" style="background:#1A1E20"><div class="t-cab"><h2 style="font-size:15px">Recibos</h2><span class="sub">${g.length}</span></div>${g.sort((a, b) => b.importe - a.importe).map(filaOcu).join('') || '<div class="vacio">Ninguno</div>'}</section>
+      ${i.length ? `<section class="tarjeta lista" style="background:#1A1E20"><div class="t-cab"><h2 style="font-size:15px">Ingresos fijos</h2><span class="sub">${euros(ti)}</span></div>${i.map(filaOcu).join('')}</section>` : ''}
+      <button class="btn sec" data-acc="cerrarHoja">Cerrar</button>`);
+  }
+
   function vPrevision() {
     const h = hoy();
     const hasta = S.rango === 30 ? sumaDias(h, 30) : S.rango === 90 ? sumaDias(h, 92) : sumaDias(h, 366);
     const lista = pendientesDesde(h, hasta);
-    const hu = hucha();
-    const apartado = Math.max(0, -hu.neto), rescatado = Math.max(0, hu.neto);
-    const pct = hu.mensual ? Math.min(100, Math.round(apartado / hu.mensual * 100)) : 0;
     // Recibos por mes (6 meses)
     const ym0 = ymDe(h);
     const meses = [...Array(6)].map((_, i) => ymSuma(ym0, i));
@@ -534,29 +566,22 @@
       }
       grupos += filaOcu(o);
     });
+    const totalPer = lista.filter(o => o.r.tipo === 'gasto').reduce((s, o) => s + o.importe, 0);
     return `<div class="cab"><h1>Previsión</h1><button class="mini" data-acc="ir" data-v="recibos">Todos los recibos</button></div>
     <div class="pagina">
-      <div class="seg" role="group" aria-label="Periodo">
-        ${[[30, '30 días'], [90, '3 meses'], [365, '12 meses']].map(([v, t]) => `<button class="${S.rango === v ? 'on' : ''}" data-acc="rango" data-v="${v}">${t}</button>`).join('')}
-      </div>
       <section class="tarjeta">
-        <div class="t-cab"><h2>Apartar para recibos grandes</h2><span class="sub">${esc(nombreMes(ym0))}</span></div>
-        ${hu.irr.length ? `<div style="display:flex;align-items:baseline;gap:8px;margin-top:8px"><span style="font-size:30px;font-weight:700">${eurosCorto(hu.mensual)}</span><span class="sub" style="font-size:13px;color:#C9D6C5">al mes</span></div>
-        <div class="sub" style="margin-top:4px">Seguros, IBI, gasóleo… no llegan todos los meses. Si pasas esto a tu cuenta de ahorro cada mes, cuando lleguen ya tendrás el dinero.</div>
-        <div class="progreso"><i style="width:${pct}%"></i></div>
-        <div class="sub" style="display:flex;justify-content:space-between;margin-top:6px"><span>Pasado al ahorro este mes: ${euros(apartado)}</span><span>${rescatado ? '<span class="aviso">Sacado del ahorro: ' + euros(rescatado) + '</span>' : apartado >= hu.mensual ? '<span class="ok">Hecho</span>' : 'Faltan ' + euros(hu.mensual - apartado)}</span></div>
-        <div class="sub" style="margin-top:10px">Son ${hu.irr.length === 1 ? '1 recibo' : esc(hu.irr.length) + ' recibos'} que no llegan todos los meses: ${euros(hu.anual)} al año en total${hu.ahorro != null ? '. Tienes ' + euros(hu.ahorro) + ' en ahorro' : ''}.</div>
-        <details class="cuales"><summary>Ver cuáles</summary>${hu.irr.slice().sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map(r => `<button class="fila" data-acc="verRec" data-id="${esc(r.id)}"><span class="cuerpo"><span class="tit">${esc(r.nombre)}</span><span class="sub" style="display:block">${r.meses.slice().sort((a, b) => a - b).map(m => MES3[m - 1]).join(', ')}</span></span><span class="imp">${euros(r.meses.reduce((t, m) => t + (r.importesMes && r.importesMes[m] != null ? num(r.importesMes[m]) : r.importe), 0))}/año</span></button>`).join('')}</details>`
-        : '<div class="vacio">Cuando aceptes recibos anuales o de algunos meses (seguros, IBI, gasóleo…), aquí verás cuánto apartar cada mes.</div>'}
+        <div class="t-cab"><h2 style="font-size:17px">Recibos por mes</h2><span class="sub">Toca un mes</span></div>
+        <div class="barras" style="height:110px;margin-top:10px">${meses.map((ym, i) => `<button type="button" class="barra ${tot[i] > media * 1.2 ? 'alto' : i === 0 ? 'on' : ''}" data-acc="verMesRec" data-ym="${ym}" aria-label="${nombreMes(ym)}: ${euros(tot[i])}"><span style="font-size:10px">${eurosCorto(tot[i])}</span><i style="height:${Math.max(3, Math.round(tot[i] / max * 64))}px"></i><span>${nombreMes(ym, true)}</span></button>`).join('')}</div>
+        <div class="sub" style="margin-top:8px">${cargados.length ? '<span class="aviso">■</span> Meses cargados: ' + cargados.join(', ') + '. Tócalos para ver por qué.' : 'Sin meses especialmente cargados'}</div>
       </section>
-      <section class="tarjeta">
-        <h2 style="font-size:17px;margin-bottom:10px">Recibos por mes</h2>
-        <div class="barras" style="height:96px">${meses.map((ym, i) => `<div class="barra ${tot[i] > media * 1.2 ? 'alto' : i === 0 ? 'on' : ''}"><i style="height:${Math.max(3, Math.round(tot[i] / max * 70))}px"></i><span>${nombreMes(ym, true)}</span></div>`).join('')}</div>
-        <div class="sub" style="margin-top:8px">${cargados.length ? '<span class="aviso">■</span> Meses cargados: ' + cargados.join(', ') : 'Sin meses especialmente cargados'}</div>
-      </section>
-      <section class="tarjeta lista">
+      <section class="tarjeta lista" id="loQueViene">
+        <div class="t-cab"><h2>Lo que viene</h2><span class="sub">${euros(totalPer)} en recibos</span></div>
+        <div class="seg" role="group" aria-label="Periodo" style="margin:10px 0 4px">
+          ${[[30, '30 días'], [90, '3 meses'], [365, '12 meses']].map(([v, t]) => `<button class="${S.rango === v ? 'on' : ''}" data-acc="rango" data-v="${v}">${t}</button>`).join('')}
+        </div>
         ${grupos || '<div class="vacio">No hay recibos pendientes en este periodo</div>'}
       </section>
+      <section class="tarjeta" id="apartar">${htmlApartar()}</section>
       <button class="btn sec" data-acc="nuevoRec">${ICO.mas} Añadir recibo o ingreso fijo</button>
     </div>`;
   }
@@ -1550,7 +1575,9 @@
       const m = Object.assign({ id: 'p-' + uid(), cuenta: $('#nCta').value, fecha: $('#nFecha').value || hoy(), nombre: nom, concepto: nom, detalle: '', importe: tipo === 'gasto' ? -imp : imp, nota: $('#mNota').value.trim(), estado: 'provisional', recurrente: '', creado: hoy() }, leeCatSub());
       D.movs.push(m); encola('Movimientos', [m]); cierraHoja(); pinta(); aviso('Apuntado'); guarda();
     },
-    rango(el) { S.rango = +el.dataset.v; pinta(); },
+    rango(el) { S.rango = +el.dataset.v; pinta(); const l = $('#loQueViene'); if (l) l.scrollIntoView({ block: 'start', behavior: 'smooth' }); },
+    apartar() { hApartar(); },
+    verMesRec(el) { hMesRecibos(el.dataset.ym); },
     verRec(el) { const r = D.recs.find(x => x.id === el.dataset.id); if (r) hRecurrente(r, el.dataset.ym); },
     nuevoRec() { hRecurrente(null); },
     recCampo(el) {
