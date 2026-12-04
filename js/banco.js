@@ -42,7 +42,8 @@
   async function pide(ruta, opc) {
     opc = opc || {};
     const c = await config();
-    const base = c.proxy ? c.proxy.replace(/\/+$/, '') : API;
+    let base = API;
+    if (c.proxy) { base = c.proxy.trim(); if (!/^https?:\/\//i.test(base)) base = 'https://' + base; base = base.replace(/^(https:\/\/[^\/]+).*$/i, '$1'); }
     let r;
     try {
       r = await fetch(base + ruta, { method: opc.method || 'GET', body: opc.body ? JSON.stringify(opc.body) : undefined,

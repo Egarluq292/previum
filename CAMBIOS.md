@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.3.2 · 4 de diciembre de 2026
+- Intermediario: si la dirección se pega sin «https://» o con algo detrás, se corrige sola.
+
 ## 1.3.1 · 4 de diciembre de 2026
 - Conexión con el banco: si el ID de la aplicación se pega con «.pem» al final, se quita solo.
 

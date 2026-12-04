@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.3.1';
+  const APP_VERSION = '1.3.2';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -1211,7 +1211,7 @@
     configBanco: hConfigBanco,
     async guardaConfigBanco() {
       const c = await PB.config();
-      c.appId = $('#ebApp').value.trim().replace(/\.pem$/i, '').trim(); c.proxy = $('#ebProxy').value.trim(); delete c.errorCors;
+      c.appId = $('#ebApp').value.trim().replace(/\.pem$/i, '').trim(); c.proxy = $('#ebProxy').value.trim().replace(/\s+/g, ''); if (c.proxy && !/^https?:\/\//i.test(c.proxy)) c.proxy = 'https://' + c.proxy; c.proxy = c.proxy.replace(/^(https:\/\/[^\/]+).*$/i, '$1'); delete c.errorCors;
       const f = $('#ebPem').files[0];
       try {
         if (f) await PB.guardaClave(await f.text());
