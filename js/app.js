@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.8';
+  const APP_VERSION = '1.5.9';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -1340,8 +1340,9 @@
             // Desde la última sincronización (con 5 días de margen) o, la primera vez, desde el último movimiento importado de esa cuenta.
             const ultimoArchivo = D.movs.filter(m => m.cuenta === cu.cuenta && !String(m.id).startsWith('eb-') && m.estado !== 'provisional').reduce((u, m) => m.fecha > u ? m.fecha : u, '');
             const desde = cu.ultima ? sumaDias(cu.ultima, -5) : (ultimoArchivo ? sumaDias(ultimoArchivo, 1) : sumaDias(hoy(), -365));
-            const txs = await PB.movimientos(cu.uid, desde);
-            const movs = txs.map(t => PB.aMovimiento(t, cu.cuenta, P.hash)).filter(Boolean);
+            const txs = await PB.movimientos(cu.uid, cu.separarDe ? sumaDias(hoy(), -365) : desde);
+            let movs = txs.map(t => PB.aMovimiento(t, cu.cuenta, P.hash)).filter(Boolean);
+            if (cu.separarDe) { const r = separaMovimientos(movs, cu.separarDe, cu.cuenta); movs = r.resto; total += r.movidos; delete cu.separarDe; }
             total += integraMovimientos(movs, ultimoArchivo);
             const sal = await PB.saldo(cu.uid);
             if (sal != null) { Object.assign(cuenta(cu.cuenta), { saldoBase: sal, fechaBase: hoy() }); encola('Cuentas', [cuenta(cu.cuenta)]); }
@@ -1363,6 +1364,16 @@
     try { await sincronizando; } finally { sincronizando = null; }
   }
 
+  // Pasa a «destino» los movimientos de «origen» que en realidad son de esta cuenta del banco (mismo importe, ±2 días).
+  function separaMovimientos(movs, origen, destino) {
+    const usados = new Set(), cambiados = [], resto = [];
+    movs.forEach(m => {
+      const x = D.movs.find(x => x.cuenta === origen && !usados.has(x.id) && Math.abs(x.importe - m.importe) < 0.005 && Math.abs(difDias(x.fecha, m.fecha)) <= 2);
+      if (x) { usados.add(x.id); x.cuenta = destino; cambiados.push(x); } else resto.push(m);
+    });
+    encola('Movimientos', cambiados);
+    return { movidos: cambiados.length, resto };
+  }
   // Añade movimientos que llegan del banco: sin repetir lo que ya entró por archivo, uniendo lo apuntado a mano y categorizando.
   function integraMovimientos(movs, ultimoArchivo) {
     const ids = new Set(D.movs.map(m => m.id));
@@ -1488,11 +1499,14 @@
       if ([...document.querySelectorAll('.asCta')].some(s => !s.value)) return aviso('Elige a qué cuenta va cada una');
       document.querySelectorAll('.asCta').forEach(s => {
         const cu = se.cuentas[+s.dataset.i];
+        const antes = cu.cuenta;
         if (s.value === '__ctaNueva' || s.value === '__ctaAhorro') {
           const id = 'eb-' + P.normaliza(se.banco).split(' ')[0] + (cu.iban4 ? '-' + cu.iban4 : '-' + uid().slice(-4));
           if (!cuenta(id)) D.cuentas.push({ id, nombre: se.banco + (cu.iban4 ? ' ···' + cu.iban4 : '') + (s.value === '__ctaAhorro' ? ' (ahorro)' : ''), clase: s.value === '__ctaAhorro' ? 'ahorro' : 'corriente', saldoBase: null, fechaBase: '', orden: D.cuentas.length });
           cu.cuenta = id;
         } else cu.cuenta = s.value;
+        // Si esta cuenta del banco iba a otra cuenta de Prévium, sus movimientos se sacan de allí (separar cuentas unidas por error).
+        if (antes && antes !== '__no' && antes !== cu.cuenta && cuenta(antes) && cu.cuenta !== '__no') { cu.separarDe = antes; cu.ultima = ''; }
       });
       encola('Cuentas', D.cuentas);
       await PB.guardaConfig(c);

@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.5.9 · 4 de diciembre de 2026
+- Separar cuentas unidas por error: al llevar una cuenta del banco a otra cuenta de Prévium, sus movimientos pasados se mueven con ella, sin duplicarse.
+
 ## 1.5.8 · 4 de diciembre de 2026
 - «Otros › Varios» se muestra como «Sin categoría», y Guardar avisa si no has elegido otra.
 
