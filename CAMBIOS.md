@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.5.6 · 4 de diciembre de 2026
+- Botón del ojo en el inicio: oculta el saldo, lo que te quedará, el ahorro y lo que falta en recibos. Se recuerda en ese móvil.
+
 ## 1.5.5 · 4 de diciembre de 2026
 - Corregido: si categorizabas mientras la app descargaba tus datos, el cambio se perdía en pantalla. Ahora se respeta.
 - Lo que siga sin categoría y encaje con una regla tuya se categoriza solo al abrir o actualizar.

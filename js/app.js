@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.5';
+  const APP_VERSION = '1.5.6';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -395,6 +395,8 @@
     atras: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
     izq: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
     der: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+    ojo: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+    ojoNo: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.2M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7c1.9 0 3.5-.6 4.9-1.4"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
     huella: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M7 4.5A9 9 0 0 1 21 12M3 9a9 9 0 0 1 2-3M3 13v-1M12 12v3a6 6 0 0 1-1 3.5M8 21a10 10 0 0 0 1-6v-3a3 3 0 0 1 6 0v1M18 15a14 14 0 0 1-1 5M6 18a8 8 0 0 0 1-3v-3a5 5 0 0 1 10 0"/></svg>'
   };
   const filaMov = m => `<button class="fila" data-acc="verMov" data-id="${esc(m.id)}">
@@ -482,6 +484,9 @@
     return S.sinConexion ? `<div class="banda"><span>${cola.length ? 'Sin conexión: ' + cola.length + ' cambio(s) por enviar' : 'Sin conexión con tu hoja de Google'}</span><button class="mini" data-acc="reintentar">Reintentar</button></div>` : '';
   }
 
+  // Modo discreto (el ojo): oculta saldos y ahorro para enseñar la app sin que se vea tu dinero.
+  const oculto = () => !!(S.cfg && S.cfg.oculto);
+  const priv = (v, signo) => oculto() ? '•••• €' : euros(v, signo);
   function vInicio() {
     const p = previstoFinMes();
     const h = hoy();
@@ -496,11 +501,11 @@
         <button class="redondo" data-acc="ir" data-v="ajustes" aria-label="Ajustes">${ICO.ajustes}</button>
       </div>
       <div class="saldo">
-        <div class="lbl">Saldo hoy · ${fechaD(h).getDate()} de ${MESES[fechaD(h).getMonth()]}</div>
-        <div class="cifra">${D.cuentas.length ? euros(p.saldo) : '—'}</div>
-        <button class="chip-previsto" data-acc="desglose"><span>Te quedará a fin de mes</span><span>${D.cuentas.length ? euros(p.total) : '—'}</span></button>
-        ${(() => { const ah = D.cuentas.filter(c => c.clase === 'ahorro'); if (!ah.length) return ''; const v = ah.map(saldoCuenta).filter(x => x != null); return `<button class="chip-previsto chip-ahorro" data-acc="verCuentas"><span>En ahorro</span><span>${v.length ? euros(v.reduce((a, b) => a + b, 0)) : '—'}</span></button>`; })()}
-        <div class="nota">${p.recibos > 0 ? 'Aún faltan ' + euros(p.recibos) + ' en recibos este mes · Toca la cifra para ver el cálculo' : D.recs.length ? 'No quedan recibos este mes' : (S.hayBanco ? 'Toca Actualizar para traer tus movimientos' : 'Importa tus extractos para empezar')}</div>
+        <div class="lbl">Saldo hoy · ${fechaD(h).getDate()} de ${MESES[fechaD(h).getMonth()]} <button class="ojo" data-acc="ojo" aria-label="${oculto() ? 'Mostrar cantidades' : 'Ocultar cantidades'}">${oculto() ? ICO.ojoNo : ICO.ojo}</button></div>
+        <div class="cifra">${D.cuentas.length ? priv(p.saldo) : '—'}</div>
+        <button class="chip-previsto" data-acc="desglose"><span>Te quedará a fin de mes</span><span>${D.cuentas.length ? priv(p.total) : '—'}</span></button>
+        ${(() => { const ah = D.cuentas.filter(c => c.clase === 'ahorro'); if (!ah.length) return ''; const v = ah.map(saldoCuenta).filter(x => x != null); return `<button class="chip-previsto chip-ahorro" data-acc="verCuentas"><span>En ahorro</span><span>${v.length ? priv(v.reduce((a, b) => a + b, 0)) : '—'}</span></button>`; })()}
+        <div class="nota">${p.recibos > 0 ? 'Aún faltan ' + priv(p.recibos) + ' en recibos este mes · Toca la cifra para ver el cálculo' : D.recs.length ? 'No quedan recibos este mes' : (S.hayBanco ? 'Toca Actualizar para traer tus movimientos' : 'Importa tus extractos para empezar')}</div>
       </div>
       <div class="acciones">
         <button class="accion" data-acc="nuevo" data-tipo="gasto"><i>${ICO.menos}</i>Gasto</button>
@@ -548,6 +553,7 @@
   }
   // Todas tus cuentas de un vistazo (las de ahorro aparte).
   function hCuentasResumen() {
+    if (oculto()) return aviso('Cantidades ocultas: toca el ojo para verlas');
     const fila = c => { const v = saldoCuenta(c); return `<button class="fila" data-acc="verCuenta" data-id="${esc(c.id)}"><span class="cuerpo"><span class="tit">${esc(c.nombre)}</span>${c.fechaBase ? `<span class="sub" style="display:block">Saldo del ${fechaCorta(c.fechaBase)}</span>` : ''}</span><span class="imp">${v != null ? euros(v) : '—'}</span></button>`; };
     const suma = cs => cs.map(saldoCuenta).filter(v => v != null).reduce((a, b) => a + b, 0);
     const co = corrientes().sort((a, b) => a.orden - b.orden), ah = D.cuentas.filter(c => c.clase === 'ahorro').sort((a, b) => a.orden - b.orden);
@@ -1026,6 +1032,7 @@
   }
 
   function hDesglose() {
+    if (oculto()) return aviso('Cantidades ocultas: toca el ojo para verlas');
     const p = previstoFinMes();
     const linea = (t, v, cl) => `<div class="fila"><span class="cuerpo"><span class="tit envuelve">${t}</span></span><span class="imp ${cl || ''}">${v}</span></div>`;
     abreHoja(`<h2>Cuánto te quedará a fin de mes</h2>
@@ -1608,6 +1615,7 @@
     rango(el) { S.rango = +el.dataset.v; pinta(); const l = $('#loQueViene'); if (l) l.scrollIntoView({ block: 'start', behavior: 'smooth' }); },
     apartar() { hApartar(); },
     verCuentas() { hCuentasResumen(); },
+    async ojo() { S.cfg.oculto = !S.cfg.oculto; await BD.set('cfg', S.cfg); pinta(); },
     verMesRec(el) { hMesRecibos(el.dataset.ym); },
     verRec(el) { const r = D.recs.find(x => x.id === el.dataset.id); if (r) hRecurrente(r, el.dataset.ym); },
     nuevoRec() { hRecurrente(null); },

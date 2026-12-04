@@ -147,3 +147,5 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 
 .chip-ahorro { background: rgba(0,0,0,.18); }
 .chip-ahorro span:last-child { font-size: 15px; }
+
+.ojo { border: 0; background: rgba(0,0,0,.22); color: #E9EEE8; width: 34px; height: 34px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; margin-left: 6px; padding: 0; }
