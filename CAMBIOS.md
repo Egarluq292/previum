@@ -1,5 +1,9 @@
 # Cambios
 
+## 1.5.5 · 4 de diciembre de 2026
+- Corregido: si categorizabas mientras la app descargaba tus datos, el cambio se perdía en pantalla. Ahora se respeta.
+- Lo que siga sin categoría y encaje con una regla tuya se categoriza solo al abrir o actualizar.
+
 ## 1.5.4 · 4 de diciembre de 2026
 - Inicio: el ahorro se ve a simple vista; al tocarlo, todas tus cuentas con su saldo y el total.
 

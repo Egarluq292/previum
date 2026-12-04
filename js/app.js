@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.5.4';
+  const APP_VERSION = '1.5.5';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -108,8 +108,8 @@
     };
   }
   const HOJA_DE = { movs: 'Movimientos', recs: 'Recurrentes', mant: 'Mantenimiento', reglas: 'Reglas', cuentas: 'Cuentas' };
-  function encola(hoja, filas) { if (filas.length) cola.push({ accion: 'guardar', hoja, filas }); }
-  function encolaBorrar(hoja, ids) { if (ids.length) cola.push({ accion: 'borrar', hoja, ids }); }
+  function encola(hoja, filas) { if (filas.length) { cola.push({ accion: 'guardar', hoja, filas }); S.cambios = (S.cambios || 0) + 1; } }
+  function encolaBorrar(hoja, ids) { if (ids.length) { cola.push({ accion: 'borrar', hoja, ids }); S.cambios = (S.cambios || 0) + 1; } }
   function guardaConfig(clave, valor) { D.config[clave] = valor; encola('Config', [{ clave, valor: JSON.stringify(valor) }]); }
   async function persiste() { await BD.set('datos', D); await BD.set('cola', cola); }
 
@@ -159,8 +159,13 @@
       if (!PG.tieneToken()) { S.sinSesion = true; return pinta(); }
       if (!PG.G.hoja) await PG.preparaHoja(S.cfg.hoja);
       if (cola.length) await vaciaCola();
-      D = desdeHoja(await PG.todo()); await persiste(); S.sinConexion = false; S.sinSesion = false;
+      const marca = S.cambios;
+      const nuevo = desdeHoja(await PG.todo());
+      // Si has cambiado algo mientras se descargaba, no se pisa: se sube primero y se descarga en la próxima.
+      if (S.cambios !== marca || cola.length) { S.sinConexion = false; guarda(); return pinta(); }
+      D = nuevo; await persiste(); S.sinConexion = false; S.sinSesion = false;
       reparaEnlaces();
+      aplicaReglas();
     } catch (e) { if (e.sinSesion) S.sinSesion = true; else S.sinConexion = true; }
     pinta();
   }
@@ -249,6 +254,18 @@
       if (r) { m.recurrente = r.id; cambiados.push(m); aprende(m, r); }
     });
     return cambiados;
+  }
+  // Lo que siga sin categoría y encaje con una regla tuya («Aplicar a todos los parecidos») se categoriza solo.
+  function aplicaReglas() {
+    if (!D.reglas.length) return;
+    const c = [];
+    D.movs.forEach(m => {
+      if (m.subcategoria !== 'Varios' || m.tipo === 'traspaso') return;
+      const clave = P.claveConcepto(m.nombre || m.concepto), texto = P.normaliza([m.nombre, m.concepto, m.detalle].join(' '));
+      const r = D.reglas.find(r => r.patron && (r.patron === clave || texto.includes(P.normaliza(r.patron))));
+      if (r && r.subcategoria !== 'Varios' && (r.tipo === m.tipo || r.tipo === 'traspaso')) { Object.assign(m, { tipo: r.tipo, categoria: r.categoria, subcategoria: r.subcategoria }); c.push(m); }
+    });
+    if (c.length) { encola('Movimientos', c); persiste(); guarda(); }
   }
   // Movimientos unidos a un fijo de otra cuenta (p. ej., la nómina de ING unida a la de BBVA): se vuelven a unir bien.
   function reparaEnlaces() {
