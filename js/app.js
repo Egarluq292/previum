@@ -1,7 +1,7 @@
 /* Prévium · app (sin dependencias; el lector de Excel se carga solo al importar). */
 (function () {
   'use strict';
-  const APP_VERSION = '1.7.0';
+  const APP_VERSION = '1.8.0';
   const P = window.PreviumImport;
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -645,7 +645,7 @@
         <div class="barras" style="height:110px;margin-top:10px">${meses.map((ym, i) => `<button type="button" class="barra ${tot[i] > media * 1.2 ? 'alto' : i === 0 ? 'on' : ''}" data-acc="verMesRec" data-ym="${ym}" aria-label="${nombreMes(ym)}: ${euros(tot[i])}"><span style="font-size:10px">${eurosCorto(tot[i])}</span><i style="height:${Math.max(3, Math.round(tot[i] / max * 64))}px"></i><span>${nombreMes(ym, true)}</span></button>`).join('')}</div>
         <div class="sub" style="margin-top:8px">${cargados.length ? '<span class="aviso">■</span> Meses cargados: ' + cargados.join(', ') + '. Tócalos para ver por qué.' : 'Sin meses especialmente cargados'}</div>
       </section>
-      <section class="tarjeta lista" id="loQueViene">
+      <section class="tarjeta lista alto" id="loQueViene">
         <div class="t-cab"><h2>Lo que viene</h2><span class="sub">${euros(totalPer)} en recibos</span></div>
         <div class="seg" role="group" aria-label="Periodo" style="margin:10px 0 4px">
           ${[[30, '30 días'], [90, '3 meses'], [365, '12 meses']].map(([v, t]) => `<button class="${S.rango === v ? 'on' : ''}" data-acc="rango" data-v="${v}">${t}</button>`).join('')}
@@ -707,7 +707,7 @@
       <span style="min-width:96px;text-align:center;font-size:14px">${esc(nombreMes(ym))} ${ym.slice(0, 4)}</span>
       <button class="redondo" data-acc="mesEst" data-d="1" aria-label="Mes siguiente" ${ym >= conDatos[conDatos.length - 1] ? 'disabled style="opacity:.3"' : ''}>${ICO.der}</button></div>
     <div class="pagina">
-      <section class="tarjeta">
+      <section class="tarjeta ancho">
         <div class="sub" style="font-size:13px">${enCurso ? 'Gasto del mes en curso (hasta el día ' + (+h.slice(8)) + ')' : 'Gasto del mes'}</div>
         <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-top:2px;flex-wrap:wrap">
           <span style="font-size:30px;font-weight:700">${euros(total)}</span>
@@ -758,7 +758,7 @@
     return `<div class="cab"><h1>Coches</h1><button class="mini" data-acc="editaCoches">Añadir o quitar</button></div>
     <div class="pagina">
       <div class="seg" role="group" aria-label="Vehículo">${veh.map(x => `<button class="${x === v ? 'on' : ''}" data-acc="coche" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
-      <section class="tarjeta lista">
+      <section class="tarjeta lista alto">
         <div class="t-cab"><h2>Próximo</h2></div>
         ${prox.length ? prox.slice(0, 6).map(p => { const d = difDias(h, p.f);
           const der = p.km != null ? (p.km <= 0 ? '<span class="aviso" style="font-size:13px">toca ya</span>' : `<span class="${p.km < 2000 ? 'aviso' : 'sub'}" style="font-size:13px;text-align:right">faltan<br>${fmtKm(p.km)}</span>`)
@@ -825,9 +825,9 @@
       <div class="chips">${chip('tipo', '', 'Todos')}${chip('tipo', 'gasto', 'Gastos')}${chip('tipo', 'ingreso', 'Ingresos')}${chip('tipo', 'traspaso', 'Traspasos')}</div>
       <div class="chips">${chip('cat', '', 'Todas')}${Object.keys(CATS('gasto')).map(c => chip('cat', c, esc(c))).join('')}</div>
       ${b.ym || b.sinCat ? `<div class="banda"><span>${b.sinCat ? 'Solo sin categoría' : 'Solo ' + nombreMes(b.ym) + ' ' + b.ym.slice(0, 4)}</span><button class="mini" data-acc="quitaFiltroExtra">Quitar</button></div>` : ''}
-      ${resMant.length ? `<section class="tarjeta lista"><div class="t-cab"><h2 style="font-size:15px">En el historial de los coches</h2><span class="sub">${resMant.length}</span></div>${resMant.slice(0, 20).map(m => `<button class="fila" data-acc="verMant" data-id="${esc(m.id)}"><span class="ico" aria-hidden="true">${esc(iniciales(m.vehiculo))}</span><span class="cuerpo"><span class="tit">${esc(m.tipo)} · ${esc(m.vehiculo)}</span><span class="sub" style="display:block">${fechaLarga(m.fecha)}${m.km ? ' · ' + fmtKm(m.km) : ''}${m.nota ? ' · ' + esc(m.nota) : ''}${m.hecho && m.hecho.length ? ' · ' + esc(m.hecho.join(', ')) : ''}${m.pagoOtro ? ' · pagó otra persona' : ''}</span></span><span class="imp">${m.importe !== '' ? euros(m.importe) : ''}</span></button>`).join('')}</section>` : ''}
+      ${resMant.length ? `<section class="tarjeta lista ancho"><div class="t-cab"><h2 style="font-size:15px">En el historial de los coches</h2><span class="sub">${resMant.length}</span></div>${resMant.slice(0, 20).map(m => `<button class="fila" data-acc="verMant" data-id="${esc(m.id)}"><span class="ico" aria-hidden="true">${esc(iniciales(m.vehiculo))}</span><span class="cuerpo"><span class="tit">${esc(m.tipo)} · ${esc(m.vehiculo)}</span><span class="sub" style="display:block">${fechaLarga(m.fecha)}${m.km ? ' · ' + fmtKm(m.km) : ''}${m.nota ? ' · ' + esc(m.nota) : ''}${m.hecho && m.hecho.length ? ' · ' + esc(m.hecho.join(', ')) : ''}${m.pagoOtro ? ' · pagó otra persona' : ''}</span></span><span class="imp">${m.importe !== '' ? euros(m.importe) : ''}</span></button>`).join('')}</section>` : ''}
       <div class="sub">${res.length} movimiento(s) del banco${res.length ? ' · ' + euros(total, true) : ''}${res.length > 300 ? ' · se muestran los 300 más recientes' : ''}</div>
-      <section class="tarjeta lista" style="padding-top:2px">${html || '<div class="vacio">' + (resMant.length ? 'Ninguno en tus cuentas' : 'Sin resultados') + '</div>'}</section>
+      <section class="tarjeta lista ancho" style="padding-top:2px">${html || '<div class="vacio">' + (resMant.length ? 'Ninguno en tus cuentas' : 'Sin resultados') + '</div>'}</section>
     </div>`;
   }
 

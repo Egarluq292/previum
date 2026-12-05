@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.8.0 · 5 de diciembre de 2026
+- PC y tableta en horizontal: menú lateral (con Buscar y Ajustes), contenido en dos columnas (tres en pantallas muy anchas) y ventanas centradas.
+
 ## 1.7.0 · 5 de diciembre de 2026
 - El buscador mira también el historial de los coches («rueda», «aceite», «ITV»…).
 - Próxima revisión por kilómetros: cada coche guarda sus kilómetros, Prévium calcula cuántos haces al año y estima cuándo toca.

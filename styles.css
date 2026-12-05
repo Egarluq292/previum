@@ -160,3 +160,34 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 #guia .guia-paso { font-size: 12px; color: #4A554A; font-weight: 600; }
 #guia .mini { color: #0A0C0A; border-color: #9AA59A; }
 #guia .mini.on { background: #2E5A24; color: #F2F4F2; border-color: #2E5A24; }
+
+/* ---------- Pantallas anchas (PC, tableta en horizontal): menú lateral y dos columnas ---------- */
+.solo-ancho { display: none !important; }
+@media (min-width: 900px) and (min-height: 500px) {
+  .solo-ancho { display: flex !important; }
+  #nav { left: 0; top: 0; bottom: 0; right: auto; width: 220px; max-width: none; height: auto; margin: 0; border-radius: 0; flex-direction: column; justify-content: flex-start; align-items: stretch; gap: 4px; padding: 22px 12px; box-shadow: none; border-right: 1px solid var(--linea); background: #0F1210; }
+  #nav button { flex-direction: row; justify-content: flex-start; gap: 12px; font-size: 15px; min-height: 46px; padding: 0 14px; border-radius: 14px; }
+  #nav button.on { background: rgba(139,209,124,.12); }
+  #nav button.abajo { margin-top: auto; }
+  #nav .marca-nav { align-items: center; gap: 10px; font-size: 20px; font-weight: 700; padding: 0 10px 18px; color: var(--texto, #F2F4F2); }
+  #nav .marca-nav img { border-radius: 9px; }
+  #raiz { max-width: 1180px; margin: 0 0 0 220px; padding: 0 28px 48px; }
+  body:has(#nav.oculto) #raiz { margin: 0 auto; max-width: 560px; padding: 0; }
+  .cab { background: none; padding: 26px 0 10px; }
+  .cab h1 { font-size: 28px; }
+  .hero { border-radius: 28px; margin: 22px 0 8px; padding: 22px 26px; }
+  .pagina { padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; grid-auto-flow: row dense; }
+  .pagina > * { grid-column: 1 / -1; }
+  .pagina > .tarjeta { grid-column: auto; }
+  .pagina > .tarjeta.ancho { grid-column: 1 / -1; }
+  .pagina > .tarjeta.alto { grid-row: span 2; }
+  .demo-bar { margin: 0 -28px; }
+  #hoja { top: 50%; bottom: auto; left: 50%; right: auto; transform: translate(-50%, -50%); width: min(600px, 92vw); max-height: 86vh; border-radius: 24px; padding: 14px 24px 24px; }
+  #hoja .asa { display: none; }
+  #toast { bottom: 28px; left: calc(50% + 110px); }
+  #guia { left: 244px; right: 24px; bottom: 24px; }
+  #tirar { display: none; }
+}
+@media (min-width: 1400px) and (min-height: 500px) {
+  .pagina { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
